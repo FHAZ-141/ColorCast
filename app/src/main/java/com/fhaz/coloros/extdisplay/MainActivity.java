@@ -49,6 +49,9 @@ public class MainActivity extends Activity {
     private String mSelectedMode = HookConfig.MODE_MIRROR;
     private int mSelectedHz = 144;
     private int mBlackTimeoutSec = 8;
+    private String mSelectedRatio = "16:9";
+    private String mSelectedNavMode = "threebutton";
+    private boolean mExtConnectedNow = false;
 
     // Views
     private TextView mHeroFpsView;
@@ -60,11 +63,18 @@ public class MainActivity extends Activity {
     private final int[] mHzValues = {0, 60, 120, 144, 999};
     private final String[] mHzLabels = {"自动", "60Hz", "120Hz", "144Hz", "最高"};
     private TextView[] mHzChips;
+    private final String[] mRatioValues = {"16:9", "16:10", "21:9", "native"};
+    private final String[] mRatioLabels = {"16:9\n1908×3392", "16:10\n2120×3392", "21:9\n1454×3392", "原生 7:5\n不修改比例"};
+    private TextView[] mRatioChips;
+    private final String[] mNavValues = {"keep", "threebutton", "gestural"};
+    private final String[] mNavLabels = {"保持当前", "虚拟三键", "全面屏手势"};
+    private TextView[] mNavChips;
     private final int[] mTimeoutValues = {5, 8, 15, 30};
     private final String[] mTimeoutLabels = {"5秒", "8秒", "15秒", "30秒"};
     private TextView[] mTimeoutChips;
     private Switch mSwitchEnabled;
-    private Switch mSwitchAutoNav;
+    private Switch mSwitchNavExitToggle;
+    private TextView mNavExitDesc;
     private Switch mSwitchDryRun;
     private TextView mDiagText;
 
@@ -121,6 +131,9 @@ public class MainActivity extends Activity {
         mSelectedMode = HookConfig.MODE_BLACKSCREEN.equals(saved) ? HookConfig.MODE_BLACKSCREEN : HookConfig.MODE_MIRROR;
         mSelectedHz = mPrefs.getInt("refresh_rate", 144);
         mBlackTimeoutSec = mPrefs.getInt("black_timeout", 8);
+        mSelectedRatio = mPrefs.getString("aspect_ratio", "16:9");
+        String defaultNav = mPrefs.getBoolean("auto_nav_fix", true) ? "threebutton" : "keep";
+        mSelectedNavMode = mPrefs.getString("nav_mode", defaultNav);
 
         Window win = getWindow();
         win.setStatusBarColor(cBg);
@@ -150,7 +163,7 @@ public class MainActivity extends Activity {
         title.setTextColor(cTextPrimary);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         TextView subtitle = new TextView(this);
-        subtitle.setText("OnePlus Pad 2 Pro · ColorOS 16 · v1.4.0 平板控制台");
+        subtitle.setText("OnePlus Pad 2 Pro · ColorOS 16 · v1.5.0 平板控制台");
         subtitle.setTextSize(13);
         subtitle.setTextColor(cTextSecondary);
         titleCol.addView(title);
@@ -172,6 +185,7 @@ public class MainActivity extends Activity {
         LinearLayout heroCard = buildHeroCard();
         LinearLayout gestureSafetyCard = buildGestureSafetyCard();
         LinearLayout hzCard = buildHzCard();
+        LinearLayout ratioCard = buildRatioCard();
         LinearLayout modeCard = buildModeCard();
         LinearLayout diagCard = buildDiagCard();
 
@@ -191,6 +205,8 @@ public class MainActivity extends Activity {
             rightCol.setOrientation(LinearLayout.VERTICAL);
             rightCol.addView(hzCard);
             addSpacer(rightCol, 16);
+            rightCol.addView(ratioCard);
+            addSpacer(rightCol, 16);
             rightCol.addView(modeCard);
             addSpacer(rightCol, 16);
             rightCol.addView(diagCard);
@@ -205,6 +221,8 @@ public class MainActivity extends Activity {
             page.addView(heroCard);
             addSpacer(page, 14);
             page.addView(hzCard);
+            addSpacer(page, 14);
+            page.addView(ratioCard);
             addSpacer(page, 14);
             page.addView(modeCard);
             addSpacer(page, 14);
@@ -257,33 +275,69 @@ public class MainActivity extends Activity {
     private LinearLayout buildGestureSafetyCard() {
         LinearLayout card = makeCard();
         TextView t = new TextView(this);
-        t.setText("全面屏手势修复与安全开关");
+        t.setText("导航方式与退出策略");
         t.setTextSize(15);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setTextColor(cTextPrimary);
         card.addView(t);
 
         TextView hint = new TextView(this);
-        hint.setText("16:9 投屏覆盖时系统会折叠底部手势热区；开启自动联动可插线切三键导航、拔线自动恢复全面屏手势");
+        hint.setText("选择开始投屏时使用的导航方式（已修复 ColorOS 16 手势与三键冲突）");
         hint.setTextSize(12);
         hint.setTextColor(cTextSecondary);
         hint.setPadding(0, dp(4), 0, dp(10));
         card.addView(hint);
 
-        mSwitchAutoNav = new Switch(this);
-        mSwitchAutoNav.setText("投屏时自动切三键导航（防底部上滑失效）");
-        mSwitchAutoNav.setTextColor(cTextPrimary);
-        mSwitchAutoNav.setTextSize(13);
-        mSwitchAutoNav.setChecked(mPrefs.getBoolean("auto_nav_fix", true));
-        mSwitchAutoNav.setPadding(0, dp(6), 0, dp(8));
-        mSwitchAutoNav.setOnCheckedChangeListener((b, c) -> saveConfig(false, false));
-        card.addView(mSwitchAutoNav);
+        LinearLayout navModeRow = new LinearLayout(this);
+        navModeRow.setOrientation(LinearLayout.HORIZONTAL);
+        mNavChips = new TextView[mNavValues.length];
+        for (int i = 0; i < mNavValues.length; i++) {
+            final String navVal = mNavValues[i];
+            TextView chip = new TextView(this);
+            chip.setText(mNavLabels[i]);
+            chip.setTextSize(13);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(6), dp(11), dp(6), dp(11));
+            chip.setOnClickListener(v -> {
+                mSelectedNavMode = navVal;
+                updateNavChipStyles();
+                updateNavExitDesc();
+                saveConfig(false, false, false, true);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            navModeRow.addView(chip, lp);
+            mNavChips[i] = chip;
+        }
+        card.addView(navModeRow);
+        updateNavChipStyles();
+        addSpacer(card, 12);
+
+        mSwitchNavExitToggle = new Switch(this);
+        mSwitchNavExitToggle.setText("退出投屏后自动切换为另一种导航模式");
+        mSwitchNavExitToggle.setTextColor(cTextPrimary);
+        mSwitchNavExitToggle.setTextSize(13);
+        mSwitchNavExitToggle.setChecked(mPrefs.getBoolean("nav_switch_on_exit", true));
+        mSwitchNavExitToggle.setPadding(0, dp(4), 0, dp(4));
+        mSwitchNavExitToggle.setOnCheckedChangeListener((b, c) -> {
+            updateNavExitDesc();
+            saveConfig(false, false, false, false);
+        });
+        card.addView(mSwitchNavExitToggle);
+
+        mNavExitDesc = new TextView(this);
+        mNavExitDesc.setTextSize(11);
+        mNavExitDesc.setTextColor(cTextSecondary);
+        mNavExitDesc.setPadding(0, 0, 0, dp(10));
+        updateNavExitDesc();
+        card.addView(mNavExitDesc);
 
         LinearLayout navBtns = new LinearLayout(this);
         navBtns.setOrientation(LinearLayout.HORIZONTAL);
-        TextView btnThree = makeActionPill("立即切三键导航", cAccent, cAccentSoft);
+        TextView btnThree = makeActionPill("立即切虚拟三键", cAccent, cAccentSoft);
         btnThree.setOnClickListener(v -> runScriptAction("--nav-threebutton"));
-        TextView btnGest = makeActionPill("恢复全面屏手势", cTextPrimary, cSurfaceAlt);
+        TextView btnGest = makeActionPill("立即切全面屏手势", cTextPrimary, cSurfaceAlt);
         btnGest.setOnClickListener(v -> runScriptAction("--nav-gestural"));
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -299,7 +353,7 @@ public class MainActivity extends Activity {
         mSwitchEnabled.setTextSize(13);
         mSwitchEnabled.setChecked(mPrefs.getBoolean("enabled", true));
         mSwitchEnabled.setPadding(0, dp(6), 0, dp(6));
-        mSwitchEnabled.setOnCheckedChangeListener((b, c) -> saveConfig(false, true));
+        mSwitchEnabled.setOnCheckedChangeListener((b, c) -> saveConfig(false, true, false, false));
         card.addView(mSwitchEnabled);
 
         mSwitchDryRun = new Switch(this);
@@ -308,8 +362,51 @@ public class MainActivity extends Activity {
         mSwitchDryRun.setTextSize(12);
         mSwitchDryRun.setChecked(mPrefs.getBoolean("dry_run", false));
         mSwitchDryRun.setPadding(0, dp(4), 0, dp(2));
-        mSwitchDryRun.setOnCheckedChangeListener((b, c) -> saveConfig(false, false));
+        mSwitchDryRun.setOnCheckedChangeListener((b, c) -> saveConfig(false, false, false, false));
         card.addView(mSwitchDryRun);
+        return card;
+    }
+
+    private LinearLayout buildRatioCard() {
+        LinearLayout card = makeCard();
+        TextView title = new TextView(this);
+        title.setText("投屏画面比例（点击实时生效，退出投屏自动还原 7:5）");
+        title.setTextSize(15);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(cTextPrimary);
+        card.addView(title);
+
+        TextView desc = new TextView(this);
+        desc.setText("仅在点击系统「投屏」确认后生效；选「不投屏」时不会改变平板比例");
+        desc.setTextSize(12);
+        desc.setTextColor(cTextSecondary);
+        desc.setPadding(0, dp(3), 0, dp(12));
+        card.addView(desc);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        mRatioChips = new TextView[mRatioValues.length];
+        for (int i = 0; i < mRatioValues.length; i++) {
+            final String ratioVal = mRatioValues[i];
+            TextView chip = new TextView(this);
+            chip.setText(mRatioLabels[i]);
+            chip.setTextSize(12);
+            chip.setLineSpacing(dp(3), 1f);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(4), dp(12), dp(4), dp(12));
+            chip.setOnClickListener(v -> {
+                mSelectedRatio = ratioVal;
+                updateRatioChipStyles();
+                saveConfig(false, false, true, false);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            row.addView(chip, lp);
+            mRatioChips[i] = chip;
+        }
+        card.addView(row);
+        updateRatioChipStyles();
         return card;
     }
 
@@ -343,7 +440,7 @@ public class MainActivity extends Activity {
             chip.setOnClickListener(v -> {
                 mSelectedHz = hzVal;
                 updateHzChipStyles();
-                saveConfig(true, false);
+                saveConfig(true, false, false, false);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) lp.leftMargin = dp(8);
@@ -382,7 +479,7 @@ public class MainActivity extends Activity {
         mModeMirrorCard.setOnClickListener(v -> {
             mSelectedMode = HookConfig.MODE_MIRROR;
             updateModeCardStyles();
-            saveConfig(false, true);
+            saveConfig(false, true, false, false);
         });
 
         mModeBlackCard = new TextView(this);
@@ -393,7 +490,7 @@ public class MainActivity extends Activity {
         mModeBlackCard.setOnClickListener(v -> {
             mSelectedMode = HookConfig.MODE_BLACKSCREEN;
             updateModeCardStyles();
-            saveConfig(false, true);
+            saveConfig(false, true, false, false);
         });
 
         LinearLayout.LayoutParams mLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -426,7 +523,7 @@ public class MainActivity extends Activity {
             chip.setOnClickListener(v -> {
                 mBlackTimeoutSec = sec;
                 updateTimeoutChipStyles();
-                saveConfig(false, HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode));
+                saveConfig(false, HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode), false, false);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) lp.leftMargin = dp(8);
@@ -475,6 +572,36 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void updateRatioChipStyles() {
+        for (int i = 0; i < mRatioValues.length; i++) {
+            boolean active = mRatioValues[i].equals(mSelectedRatio);
+            mRatioChips[i].setTextColor(active ? Color.WHITE : cTextPrimary);
+            mRatioChips[i].setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(12)));
+        }
+    }
+
+    private void updateNavChipStyles() {
+        for (int i = 0; i < mNavValues.length; i++) {
+            boolean active = mNavValues[i].equals(mSelectedNavMode);
+            mNavChips[i].setTextColor(active ? Color.WHITE : cTextPrimary);
+            mNavChips[i].setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(11)));
+        }
+    }
+
+    private void updateNavExitDesc() {
+        if (mNavExitDesc == null || mSwitchNavExitToggle == null) return;
+        boolean switchOnExit = mSwitchNavExitToggle.isChecked();
+        if ("keep".equals(mSelectedNavMode)) {
+            mNavExitDesc.setText("当前为「保持当前」：投屏与退出投屏均不改动系统导航方式");
+        } else if (switchOnExit) {
+            String exitTarget = "threebutton".equals(mSelectedNavMode) ? "全面屏手势" : "虚拟三键";
+            mNavExitDesc.setText("已开启：退出投屏后自动切换为「" + exitTarget + "」");
+        } else {
+            String stayTarget = "threebutton".equals(mSelectedNavMode) ? "虚拟三键" : "全面屏手势";
+            mNavExitDesc.setText("已关闭：退出投屏后继续保留「" + stayTarget + "」，不自动改回");
+        }
+    }
+
     private void updateTimeoutChipStyles() {
         for (int i = 0; i < mTimeoutValues.length; i++) {
             boolean active = (mTimeoutValues[i] == mBlackTimeoutSec);
@@ -494,20 +621,24 @@ public class MainActivity extends Activity {
         mModeBlackCard.setBackground(roundedBox(isBlack ? cAccentSoft : cSurfaceAlt, isBlack ? cAccent : cCardBorder, dp(14)));
     }
 
-    private void saveConfig(boolean applyHwcNow, boolean applyBlackscreenNow) {
+    private void saveConfig(boolean applyHwcNow, boolean applyBlackscreenNow, boolean applyRatioNow, boolean applyNavNow) {
         boolean enabled = mSwitchEnabled.isChecked();
         boolean dryRun = mSwitchDryRun.isChecked();
-        boolean autoNav = mSwitchAutoNav.isChecked();
+        boolean navSwitchOnExit = mSwitchNavExitToggle.isChecked();
 
         mPrefs.edit()
                 .putBoolean("enabled", enabled)
                 .putBoolean("dry_run", dryRun)
-                .putBoolean("auto_nav_fix", autoNav)
+                .putString("aspect_ratio", mSelectedRatio)
+                .putString("nav_mode", mSelectedNavMode)
+                .putBoolean("nav_switch_on_exit", navSwitchOnExit)
+                .putBoolean("auto_nav_fix", !"keep".equals(mSelectedNavMode))
                 .putString("mode", mSelectedMode)
                 .putInt("refresh_rate", mSelectedHz)
                 .putInt("black_timeout", mBlackTimeoutSec)
                 .apply();
 
+        final boolean extLive = mExtConnectedNow;
         new Thread(() -> {
             runSu("setprop debug.fhaz.ext_hook ''");
             String msg = null;
@@ -517,6 +648,23 @@ public class MainActivity extends Activity {
                     msg = "硬件已切换至 " + (mSelectedHz >= 900 ? "最高刷新率" : (mSelectedHz + " Hz"));
                 } else {
                     msg = out.isEmpty() ? "已保存；请在 KernelSU 授权本应用 Root 以实时切档" : out;
+                }
+            }
+            if (applyRatioNow) {
+                if (extLive) {
+                    String out = runSu(DAEMON_SCRIPT + " --apply-ratio " + mSelectedRatio);
+                    msg = out.isEmpty() ? "已保存比例（需 Root 实时生效）" : out;
+                } else {
+                    msg = "已保存投屏比例：" + ("native".equals(mSelectedRatio) ? "原生 7:5" : mSelectedRatio) + "（投屏时生效）";
+                }
+            }
+            if (applyNavNow && extLive) {
+                if ("threebutton".equals(mSelectedNavMode)) {
+                    String out = runSu(DAEMON_SCRIPT + " --nav-threebutton");
+                    if (!out.isEmpty()) msg = out;
+                } else if ("gestural".equals(mSelectedNavMode)) {
+                    String out = runSu(DAEMON_SCRIPT + " --nav-gestural");
+                    if (!out.isEmpty()) msg = out;
                 }
             }
             if (applyBlackscreenNow) {
@@ -530,6 +678,7 @@ public class MainActivity extends Activity {
             }
             final String finalMsg = msg != null ? msg
                     : ("已保存：" + (HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode) ? "黑屏投屏" : "亮屏镜像")
+                    + " / " + ("native".equals(mSelectedRatio) ? "原生7:5" : mSelectedRatio)
                     + " / " + (mSelectedHz == 0 ? "自动" : (mSelectedHz >= 900 ? "最高" : mSelectedHz + "Hz")));
             runOnUiThread(() -> {
                 Toast.makeText(this, finalMsg, Toast.LENGTH_SHORT).show();
@@ -556,6 +705,7 @@ public class MainActivity extends Activity {
         }
         final String logicalInfo = logicalSb.toString().trim();
         final boolean extPresent = hasLogicalExt;
+        mExtConnectedNow = hasLogicalExt;
 
         new Thread(() -> {
             String uidOut = runSu("id");

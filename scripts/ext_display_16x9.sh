@@ -206,25 +206,75 @@ print_hwc_status() {
 }
 
 set_nav_threebutton() {
+    cmd overlay disable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
     cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1 || \
         cmd overlay enable com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
     settings put secure hide_navigationbar_enable 0 >/dev/null 2>&1
-    log "NAV -> switched to three-button bar"
-    echo "OK: 已切换为三键导航"
+    settings put secure navigation_mode 0 >/dev/null 2>&1
+    log "NAV -> switched to three-button bar (hide_nav=0, nav_mode=0)"
+    echo "OK: 已切换为虚拟三键导航"
 }
 
 set_nav_gestural() {
+    cmd overlay disable com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
     cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || \
         cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
-    settings put secure hide_navigationbar_enable 1 >/dev/null 2>&1
-    log "NAV -> restored full-screen gestural navigation"
-    echo "OK: 已恢复全面屏手势"
+    settings put secure hide_navigationbar_enable 3 >/dev/null 2>&1
+    settings put secure navigation_mode 2 >/dev/null 2>&1
+    log "NAV -> switched to full-screen gestural (hide_nav=3, nav_mode=2)"
+    echo "OK: 已切换为全面屏手势"
+}
+
+apply_aspect_ratio() {
+    ratio="$1"
+    [ -z "$ratio" ] && ratio="16:9"
+    case "$ratio" in
+        16:9)
+            wm size 1908x3392 >/dev/null 2>&1
+            wm density 400 >/dev/null 2>&1
+            [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
+            log "RATIO -> applied 16:9 (1908x3392, dpi 400)"
+            echo "OK: 已切换为 16:9（1908×3392）"
+            ;;
+        16:10)
+            wm size 2120x3392 >/dev/null 2>&1
+            wm density 400 >/dev/null 2>&1
+            [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
+            log "RATIO -> applied 16:10 (2120x3392, dpi 400)"
+            echo "OK: 已切换为 16:10（2120×3392）"
+            ;;
+        21:9)
+            wm size 1454x3392 >/dev/null 2>&1
+            wm density 360 >/dev/null 2>&1
+            [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
+            log "RATIO -> applied 21:9 (1454x3392, dpi 360)"
+            echo "OK: 已切换为 21:9（1454×3392）"
+            ;;
+        native|7:5|reset)
+            if wm size 2>/dev/null | grep -q "Override size"; then
+                wm size reset >/dev/null 2>&1
+                wm density reset >/dev/null 2>&1
+            fi
+            log "RATIO -> native 7:5 (2400x3392)"
+            echo "OK: 已恢复原生 7:5 比例"
+            ;;
+        *)
+            wm size "$TARGET_SIZE" >/dev/null 2>&1
+            wm density "$TARGET_DENSITY" >/dev/null 2>&1
+            log "RATIO -> fallback 16:9 ($TARGET_SIZE)"
+            echo "OK: 已切换为 16:9"
+            ;;
+    esac
 }
 
 case "$1" in
     --apply-hz)
         apply_hwc_hz "$2"
         exit $?
+        ;;
+    --apply-ratio)
+        apply_aspect_ratio "$2"
+        exit 0
         ;;
     --status)
         print_hwc_status
@@ -261,7 +311,9 @@ read_hook_config() {
     CFG_DRYRUN=0
     CFG_MODE="mirror"
     CFG_HZ=0
-    CFG_AUTO_NAV=1
+    CFG_RATIO="16:9"
+    CFG_NAV_MODE="threebutton"
+    CFG_NAV_SWITCH_ON_EXIT=1
     CFG_BLACK_SEC=8
 
     prop="$(getprop debug.fhaz.ext_hook 2>/dev/null)"
@@ -284,7 +336,26 @@ read_hook_config() {
     if [ -n "$xml" ] && [ -r "$xml" ]; then
         grep -q 'name="enabled" value="true"' "$xml" && CFG_ENABLED=1
         grep -q 'name="dry_run" value="true"' "$xml" && CFG_DRYRUN=1
-        grep -q 'name="auto_nav_fix" value="false"' "$xml" && CFG_AUTO_NAV=0
+
+        # Aspect ratio
+        ratio_val="$(sed -n 's/.*name="aspect_ratio">\([^<]*\)<.*/\1/p' "$xml" | head -n 1)"
+        [ -n "$ratio_val" ] && CFG_RATIO="$ratio_val"
+
+        # Navigation mode on cast: threebutton | gestural | keep
+        nav_val="$(sed -n 's/.*name="nav_mode">\([^<]*\)<.*/\1/p' "$xml" | head -n 1)"
+        if [ -n "$nav_val" ]; then
+            CFG_NAV_MODE="$nav_val"
+        elif grep -q 'name="auto_nav_fix" value="false"' "$xml"; then
+            CFG_NAV_MODE="keep"
+        fi
+
+        # Navigation exit policy: true = switch to the other mode; false = keep current mode
+        if grep -q 'name="nav_switch_on_exit" value="false"' "$xml"; then
+            CFG_NAV_SWITCH_ON_EXIT=0
+        else
+            CFG_NAV_SWITCH_ON_EXIT=1
+        fi
+
         if grep -q 'name="mode">blackscreen<' "$xml"; then
             CFG_MODE="blackscreen"
         elif grep -q 'name="mode">extended<' "$xml"; then
@@ -300,21 +371,25 @@ read_hook_config() {
 }
 
 is_external_connected() {
+    # Fast-path: when physical DP/HDMI cable is unplugged, exit immediately with zero Binder overhead.
     if [ -r "$DRM_STATUS" ]; then
         IFS= read -r st < "$DRM_STATUS" 2>/dev/null
-        [ "$st" = "connected" ] && return 0 || return 1
+        [ "$st" = "connected" ] || return 1
     fi
-    ext_ids="$(cmd display get-displays -i -t external 2>/dev/null)"
-    [ -n "$ext_ids" ] && return 0 || return 1
+    # Cable is physically plugged in: only treat as active when ColorOS has enabled the
+    # external LogicalDisplay (i.e. user tapped "投屏", NOT waiting for consent or "不投屏").
+    # `cmd display get-displays -i -t external` omits disabled displays by default
+    # (LogicalDisplayMapper.getDisplayIdsLocked with includeDisabled=false).
+    ext_ids="$(cmd display get-displays -i -t external 2>/dev/null | tr -d ' \t\r\n')"
+    case "$ext_ids" in
+        *[0-9]*) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 apply_16x9() {
-    wm size "$TARGET_SIZE" >/dev/null 2>&1
-    wm density "$TARGET_DENSITY" >/dev/null 2>&1
-    if [ "$RELOAD_LAUNCHER" = "1" ]; then
-        am force-stop com.android.launcher >/dev/null 2>&1
-    fi
-    log "EXT CONNECTED ($CFG_MODE) -> applied wm size $TARGET_SIZE, density $TARGET_DENSITY"
+    apply_aspect_ratio "$CFG_RATIO" >/dev/null 2>&1
+    log "EXT CONNECTED ($CFG_MODE, ratio=$CFG_RATIO)"
 }
 
 restore_native() {
@@ -324,8 +399,14 @@ restore_native() {
         wm density reset >/dev/null 2>&1
         log "Restored native wm size & density (7:5)"
     fi
-    if [ "$CFG_AUTO_NAV" = "1" ]; then
-        set_nav_gestural >/dev/null 2>&1
+    if [ "$CFG_NAV_SWITCH_ON_EXIT" = "1" ]; then
+        if [ "$CFG_NAV_MODE" = "threebutton" ]; then
+            set_nav_gestural >/dev/null 2>&1
+        elif [ "$CFG_NAV_MODE" = "gestural" ]; then
+            set_nav_threebutton >/dev/null 2>&1
+        fi
+    else
+        log "NAV -> kept current navigation mode on exit"
     fi
 }
 
@@ -336,8 +417,10 @@ on_ext_connected() {
         log "EXT CONNECTED (extended) -> kept tablet native 7:5"
     else
         apply_16x9
-        if [ "$CFG_AUTO_NAV" = "1" ]; then
+        if [ "$CFG_NAV_MODE" = "threebutton" ]; then
             set_nav_threebutton >/dev/null 2>&1
+        elif [ "$CFG_NAV_MODE" = "gestural" ]; then
+            set_nav_gestural >/dev/null 2>&1
         fi
         if [ "$CFG_ENABLED" = "1" ] && [ "$CFG_DRYRUN" = "0" ] && [ "$CFG_MODE" = "blackscreen" ]; then
             run_blackscreen_watcher "$CFG_BLACK_SEC"
