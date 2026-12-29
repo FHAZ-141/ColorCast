@@ -1,6 +1,8 @@
 package com.fhaz.coloros.extdisplay;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -9,8 +11,11 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.Window;
 import android.widget.LinearLayout;
@@ -20,18 +25,49 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
-    private static final String DAEMON_SCRIPT = "/data/adb/service.d/ext_display_16x9.sh";
+    private static final String APP_VERSION = "2.0.0";
+    private static final String DAEMON_DIR = "/data/adb/service.d";
+    private static final String DAEMON_SCRIPT = DAEMON_DIR + "/ext_display_16x9.sh";
+    private static final String GRAB_BIN = DAEMON_DIR + "/touch_wake_grab";
 
     private SharedPreferences mPrefs;
     private boolean mWorldReadableOk = false;
     private boolean mIsDark = false;
+    private final ExecutorService mRootExec = Executors.newSingleThreadExecutor();
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private DisplayManager mDisplayManager;
+    private final Runnable mDebouncedRefresh = this::refreshDisplayStatus;
+
+    private final DisplayManager.DisplayListener mDisplayListener = new DisplayManager.DisplayListener() {
+        @Override
+        public void onDisplayAdded(int displayId) {
+            scheduleRefresh(500);
+        }
+
+        @Override
+        public void onDisplayRemoved(int displayId) {
+            scheduleRefresh(500);
+        }
+
+        @Override
+        public void onDisplayChanged(int displayId) {
+            if (displayId != Display.DEFAULT_DISPLAY) {
+                scheduleRefresh(500);
+            }
+        }
+    };
 
     // Theme palette
     private int cBg;
@@ -54,17 +90,24 @@ public class MainActivity extends Activity {
     private String mSelectedRatio = "16:9";
     private String mSelectedNavMode = "threebutton";
     private boolean mExtConnectedNow = false;
+    private String mCastState = "unplugged";
+    private String mLiveNavState = "";
+    private String mLastDiagRaw = "";
 
     // Views
+    private LinearLayout mDeployBanner;
+    private TextView mDeployBannerText;
+    private TextView mDeployBannerBtn;
     private TextView mHeroFpsView;
     private TextView mHeroSubView;
+    private TextView mHeroTopoBadge;
     private TextView mBadgeModule;
     private TextView mBadgeRoot;
     private TextView mBtnCastEnable;
     private TextView mBtnCastDisable;
-    private String mCastState = "unplugged";
     private TextView mModeMirrorCard;
     private TextView mModeBlackCard;
+    private LinearLayout mTimeoutSection;
     private TextView mHzDescView;
     private LinearLayout mHzChipContainer;
     private final List<Integer> mDynamicHzValues = new ArrayList<>();
@@ -76,6 +119,8 @@ public class MainActivity extends Activity {
     private final String[] mNavValues = {"keep", "threebutton", "gestural"};
     private final String[] mNavLabels = {"保持当前", "虚拟三键", "全面屏手势"};
     private TextView[] mNavChips;
+    private TextView mBtnNavThree;
+    private TextView mBtnNavGest;
     private final int[] mTimeoutValues = {5, 8, 15, 30};
     private final String[] mTimeoutLabels = {"5秒", "8秒", "15秒", "30秒"};
     private TextView[] mTimeoutChips;
@@ -133,6 +178,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         initPalette();
+        mDisplayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         mPrefs = openPrefs();
         String saved = mPrefs.getString("mode", HookConfig.MODE_MIRROR);
         mSelectedMode = HookConfig.MODE_BLACKSCREEN.equals(saved) ? HookConfig.MODE_BLACKSCREEN : HookConfig.MODE_MIRROR;
@@ -152,8 +198,8 @@ public class MainActivity extends Activity {
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        int hPad = dp(28);
-        page.setPadding(hPad, dp(36), hPad, dp(28));
+        int hPad = dp(24);
+        page.setPadding(hPad, dp(32), hPad, dp(28));
         scroll.addView(page, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT,
                 ScrollView.LayoutParams.WRAP_CONTENT));
@@ -165,36 +211,45 @@ public class MainActivity extends Activity {
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
-        title.setText("ColorOS 外接屏控制");
+        title.setText("ColorCast");
         title.setTextSize(26);
         title.setTextColor(cTextPrimary);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         TextView subtitle = new TextView(this);
-        subtitle.setText("ColorOS 16 / Android 16 · v1.7.0 通用外接屏控制台");
-        subtitle.setTextSize(13);
+        subtitle.setText("v" + APP_VERSION + " · ColorOS 16 / Android 16 有线外接屏控制台");
+        subtitle.setTextSize(12);
         subtitle.setTextColor(cTextSecondary);
         titleCol.addView(title);
         titleCol.addView(subtitle);
         header.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView btnRefreshTop = new TextView(this);
-        btnRefreshTop.setText("刷新硬件状态");
+        btnRefreshTop.setText("刷新状态");
         btnRefreshTop.setTextSize(13);
         btnRefreshTop.setTextColor(cAccent);
         btnRefreshTop.setTypeface(Typeface.DEFAULT_BOLD);
-        btnRefreshTop.setPadding(dp(18), dp(10), dp(18), dp(10));
-        btnRefreshTop.setBackground(roundedBox(cAccentSoft, cAccent, dp(22)));
-        btnRefreshTop.setOnClickListener(v -> refreshDisplayStatus());
+        btnRefreshTop.setPadding(dp(16), dp(9), dp(16), dp(9));
+        btnRefreshTop.setBackground(roundedBox(cAccentSoft, cAccent, dp(20)));
+        btnRefreshTop.setOnClickListener(v -> {
+            haptic(v);
+            refreshDisplayStatus();
+        });
         header.addView(btnRefreshTop);
         page.addView(header);
-        addSpacer(page, 20);
+        addSpacer(page, 14);
+
+        // One-click daemon deployment banner (hidden when daemon is up to date)
+        mDeployBanner = buildDeployBanner();
+        mDeployBanner.setVisibility(View.GONE);
+        page.addView(mDeployBanner);
 
         LinearLayout heroCard = buildHeroCard();
-        LinearLayout gestureSafetyCard = buildGestureSafetyCard();
+        LinearLayout navCard = buildNavCard();
         LinearLayout hzCard = buildHzCard();
         LinearLayout ratioCard = buildRatioCard();
         LinearLayout modeCard = buildModeCard();
-        LinearLayout diagCard = buildDiagCard();
+        LinearLayout advCard = buildAdvancedCollapsibleCard();
+        LinearLayout diagCard = buildDiagCollapsibleCard();
 
         int screenWidthDp = getResources().getConfiguration().screenWidthDp;
         if (screenWidthDp >= 600) {
@@ -205,36 +260,40 @@ public class MainActivity extends Activity {
             LinearLayout leftCol = new LinearLayout(this);
             leftCol.setOrientation(LinearLayout.VERTICAL);
             leftCol.addView(heroCard);
-            addSpacer(leftCol, 16);
-            leftCol.addView(gestureSafetyCard);
+            addSpacer(leftCol, 14);
+            leftCol.addView(navCard);
+            addSpacer(leftCol, 14);
+            leftCol.addView(advCard);
 
             LinearLayout rightCol = new LinearLayout(this);
             rightCol.setOrientation(LinearLayout.VERTICAL);
             rightCol.addView(hzCard);
-            addSpacer(rightCol, 16);
+            addSpacer(rightCol, 14);
             rightCol.addView(ratioCard);
-            addSpacer(rightCol, 16);
+            addSpacer(rightCol, 14);
             rightCol.addView(modeCard);
-            addSpacer(rightCol, 16);
+            addSpacer(rightCol, 14);
             rightCol.addView(diagCard);
 
-            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 4.3f);
-            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 5.7f);
-            rightLp.leftMargin = dp(18);
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 4.5f);
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 5.5f);
+            rightLp.leftMargin = dp(16);
             columns.addView(leftCol, leftLp);
             columns.addView(rightCol, rightLp);
             page.addView(columns);
         } else {
             page.addView(heroCard);
-            addSpacer(page, 14);
+            addSpacer(page, 12);
             page.addView(hzCard);
-            addSpacer(page, 14);
+            addSpacer(page, 12);
             page.addView(ratioCard);
-            addSpacer(page, 14);
+            addSpacer(page, 12);
             page.addView(modeCard);
-            addSpacer(page, 14);
-            page.addView(gestureSafetyCard);
-            addSpacer(page, 14);
+            addSpacer(page, 12);
+            page.addView(navCard);
+            addSpacer(page, 12);
+            page.addView(advCard);
+            addSpacer(page, 12);
             page.addView(diagCard);
         }
 
@@ -242,33 +301,99 @@ public class MainActivity extends Activity {
         refreshDisplayStatus();
     }
 
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (mDisplayManager != null) {
+            mDisplayManager.registerDisplayListener(mDisplayListener, mMainHandler);
+        }
+        refreshDisplayStatus();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (mDisplayManager != null) {
+            mDisplayManager.unregisterDisplayListener(mDisplayListener);
+        }
+        mMainHandler.removeCallbacks(mDebouncedRefresh);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        mRootExec.shutdownNow();
+    }
+
+    private void scheduleRefresh(long delayMs) {
+        mMainHandler.removeCallbacks(mDebouncedRefresh);
+        mMainHandler.postDelayed(mDebouncedRefresh, delayMs);
+    }
+
+    private LinearLayout buildDeployBanner() {
+        LinearLayout banner = new LinearLayout(this);
+        banner.setOrientation(LinearLayout.HORIZONTAL);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setPadding(dp(16), dp(12), dp(16), dp(12));
+        banner.setBackground(roundedBox(cAmberSoft, cAmber, dp(14)));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.bottomMargin = dp(14);
+        banner.setLayoutParams(blp);
+
+        mDeployBannerText = new TextView(this);
+        mDeployBannerText.setText("检测到后台守护脚本未部署或有新版本（v" + APP_VERSION + "）");
+        mDeployBannerText.setTextSize(13);
+        mDeployBannerText.setTextColor(cAmber);
+        mDeployBannerText.setTypeface(Typeface.DEFAULT_BOLD);
+        banner.addView(mDeployBannerText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        mDeployBannerBtn = new TextView(this);
+        mDeployBannerBtn.setText("一键部署");
+        mDeployBannerBtn.setTextSize(12);
+        mDeployBannerBtn.setTextColor(Color.WHITE);
+        mDeployBannerBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        mDeployBannerBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        mDeployBannerBtn.setBackground(roundedBox(cAmber, 0, dp(16)));
+        mDeployBannerBtn.setOnClickListener(v -> {
+            haptic(v);
+            deployBundledDaemon();
+        });
+        banner.addView(mDeployBannerBtn);
+        return banner;
+    }
+
     private LinearLayout buildHeroCard() {
         LinearLayout heroCard = makeCard();
         TextView heroLabel = new TextView(this);
         heroLabel.setText("外接屏实时硬件输出（高通 Composer3）");
-        heroLabel.setTextSize(13);
+        heroLabel.setTextSize(12);
         heroLabel.setTextColor(cTextSecondary);
         heroCard.addView(heroLabel);
 
         mHeroFpsView = new TextView(this);
         mHeroFpsView.setText("正在读取硬件状态...");
-        mHeroFpsView.setTextSize(30);
+        mHeroFpsView.setTextSize(28);
         mHeroFpsView.setTypeface(Typeface.DEFAULT_BOLD);
         mHeroFpsView.setTextColor(cTextPrimary);
-        mHeroFpsView.setPadding(0, dp(8), 0, dp(6));
+        mHeroFpsView.setPadding(0, dp(6), 0, dp(4));
         heroCard.addView(mHeroFpsView);
 
         mHeroSubView = new TextView(this);
-        mHeroSubView.setText("自动区分硬件真实输出与 SurfaceFlinger 逻辑缓存");
+        mHeroSubView.setText("自动区分硬件真实输出与系统逻辑缓存");
         mHeroSubView.setTextSize(12);
         mHeroSubView.setTextColor(cTextSecondary);
         heroCard.addView(mHeroSubView);
 
-        addSpacer(heroCard, 14);
+        addSpacer(heroCard, 10);
+        mHeroTopoBadge = makeBadge("平板内屏 ⇄ 外接显示器（检测中）", cTextSecondary, cSurfaceAlt);
+        heroCard.addView(mHeroTopoBadge);
+
+        addSpacer(heroCard, 10);
         LinearLayout badges = new LinearLayout(this);
         badges.setOrientation(LinearLayout.HORIZONTAL);
         mBadgeModule = makeBadge(
-                mWorldReadableOk ? "● Vector/LSPosed 已激活" : "● 模块未激活",
+                mWorldReadableOk ? "● Xposed 已激活" : "● 模块未激活",
                 mWorldReadableOk ? cGreen : cAmber,
                 mWorldReadableOk ? cGreenSoft : cAmberSoft);
         mBadgeRoot = makeBadge("● 检测 Root...", cTextSecondary, cSurfaceAlt);
@@ -277,7 +402,7 @@ public class MainActivity extends Activity {
         badges.addView(mBadgeRoot);
         heroCard.addView(badges);
 
-        addSpacer(heroCard, 16);
+        addSpacer(heroCard, 14);
         TextView castLabel = new TextView(this);
         castLabel.setText("有线投屏开关（保留系统插线弹窗，插线后随时可在此开关）");
         castLabel.setTextSize(12);
@@ -288,11 +413,17 @@ public class MainActivity extends Activity {
         LinearLayout castBtns = new LinearLayout(this);
         castBtns.setOrientation(LinearLayout.HORIZONTAL);
         mBtnCastEnable = makeActionPill("开启投屏", Color.WHITE, cAccent);
-        mBtnCastEnable.setPadding(dp(12), dp(12), dp(12), dp(12));
-        mBtnCastEnable.setOnClickListener(v -> runCastToggle(true));
+        mBtnCastEnable.setPadding(dp(12), dp(11), dp(12), dp(11));
+        mBtnCastEnable.setOnClickListener(v -> {
+            haptic(v);
+            runCastToggle(true);
+        });
         mBtnCastDisable = makeActionPill("关闭投屏", cTextPrimary, cSurfaceAlt);
-        mBtnCastDisable.setPadding(dp(12), dp(12), dp(12), dp(12));
-        mBtnCastDisable.setOnClickListener(v -> runCastToggle(false));
+        mBtnCastDisable.setPadding(dp(12), dp(11), dp(12), dp(11));
+        mBtnCastDisable.setOnClickListener(v -> {
+            haptic(v);
+            runCastToggle(false);
+        });
         LinearLayout.LayoutParams cLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         LinearLayout.LayoutParams cLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         cLp2.leftMargin = dp(10);
@@ -303,7 +434,7 @@ public class MainActivity extends Activity {
         return heroCard;
     }
 
-    private LinearLayout buildGestureSafetyCard() {
+    private LinearLayout buildNavCard() {
         LinearLayout card = makeCard();
         TextView t = new TextView(this);
         t.setText("导航方式与退出策略");
@@ -313,10 +444,10 @@ public class MainActivity extends Activity {
         card.addView(t);
 
         TextView hint = new TextView(this);
-        hint.setText("选择开始投屏时使用的导航方式（已修复 ColorOS 16 手势与三键冲突）");
+        hint.setText("选择开始投屏时自动使用的导航方式");
         hint.setTextSize(12);
         hint.setTextColor(cTextSecondary);
-        hint.setPadding(0, dp(4), 0, dp(10));
+        hint.setPadding(0, dp(3), 0, dp(10));
         card.addView(hint);
 
         LinearLayout navModeRow = new LinearLayout(this);
@@ -329,8 +460,9 @@ public class MainActivity extends Activity {
             chip.setTextSize(13);
             chip.setTypeface(Typeface.DEFAULT_BOLD);
             chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(6), dp(11), dp(6), dp(11));
+            chip.setPadding(dp(6), dp(10), dp(6), dp(10));
             chip.setOnClickListener(v -> {
+                haptic(v);
                 mSelectedNavMode = navVal;
                 updateNavChipStyles();
                 updateNavExitDesc();
@@ -343,7 +475,7 @@ public class MainActivity extends Activity {
         }
         card.addView(navModeRow);
         updateNavChipStyles();
-        addSpacer(card, 12);
+        addSpacer(card, 10);
 
         mSwitchNavExitToggle = new Switch(this);
         mSwitchNavExitToggle.setText("退出投屏后自动切换为另一种导航模式");
@@ -366,49 +498,37 @@ public class MainActivity extends Activity {
 
         LinearLayout navBtns = new LinearLayout(this);
         navBtns.setOrientation(LinearLayout.HORIZONTAL);
-        TextView btnThree = makeActionPill("立即切虚拟三键", cAccent, cAccentSoft);
-        btnThree.setOnClickListener(v -> runScriptAction("--nav-threebutton"));
-        TextView btnGest = makeActionPill("立即切全面屏手势", cTextPrimary, cSurfaceAlt);
-        btnGest.setOnClickListener(v -> runScriptAction("--nav-gestural"));
+        mBtnNavThree = makeActionPill("立即切虚拟三键", cTextPrimary, cSurfaceAlt);
+        mBtnNavThree.setOnClickListener(v -> {
+            haptic(v);
+            runScriptAction("--nav-threebutton", true);
+        });
+        mBtnNavGest = makeActionPill("立即切全面屏手势", cTextPrimary, cSurfaceAlt);
+        mBtnNavGest.setOnClickListener(v -> {
+            haptic(v);
+            runScriptAction("--nav-gestural", true);
+        });
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lp2.leftMargin = dp(8);
-        navBtns.addView(btnThree, lp1);
-        navBtns.addView(btnGest, lp2);
+        navBtns.addView(mBtnNavThree, lp1);
+        navBtns.addView(mBtnNavGest, lp2);
         card.addView(navBtns);
-        addSpacer(card, 14);
-
-        mSwitchEnabled = new Switch(this);
-        mSwitchEnabled.setText("启用模块（关闭即熔断放行原逻辑）");
-        mSwitchEnabled.setTextColor(cTextPrimary);
-        mSwitchEnabled.setTextSize(13);
-        mSwitchEnabled.setChecked(mPrefs.getBoolean("enabled", true));
-        mSwitchEnabled.setPadding(0, dp(6), 0, dp(6));
-        mSwitchEnabled.setOnCheckedChangeListener((b, c) -> saveConfig(false, true, false, false));
-        card.addView(mSwitchEnabled);
-
-        mSwitchDryRun = new Switch(this);
-        mSwitchDryRun.setText("Dry-Run 仅打日志模式（排查签名用）");
-        mSwitchDryRun.setTextColor(cTextSecondary);
-        mSwitchDryRun.setTextSize(12);
-        mSwitchDryRun.setChecked(mPrefs.getBoolean("dry_run", false));
-        mSwitchDryRun.setPadding(0, dp(4), 0, dp(2));
-        mSwitchDryRun.setOnCheckedChangeListener((b, c) -> saveConfig(false, false, false, false));
-        card.addView(mSwitchDryRun);
+        updateLiveNavButtons();
         return card;
     }
 
     private LinearLayout buildRatioCard() {
         LinearLayout card = makeCard();
         TextView title = new TextView(this);
-        title.setText("投屏画面比例（点击实时生效，退出投屏自动还原原生比例）");
+        title.setText("投屏画面比例（退出投屏自动还原原生比例）");
         title.setTextSize(15);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(cTextPrimary);
         card.addView(title);
 
         TextView desc = new TextView(this);
-        desc.setText("仅在点击系统「投屏」确认后生效；选「不投屏」时不会改变平板比例");
+        desc.setText("按设备物理分辨率动态换算；仅在确认「投屏」后生效");
         desc.setTextSize(12);
         desc.setTextColor(cTextSecondary);
         desc.setPadding(0, dp(3), 0, dp(12));
@@ -425,8 +545,9 @@ public class MainActivity extends Activity {
             chip.setLineSpacing(dp(3), 1f);
             chip.setTypeface(Typeface.DEFAULT_BOLD);
             chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(4), dp(12), dp(4), dp(12));
+            chip.setPadding(dp(4), dp(11), dp(4), dp(11));
             chip.setOnClickListener(v -> {
+                haptic(v);
                 mSelectedRatio = ratioVal;
                 updateRatioChipStyles();
                 saveConfig(false, false, true, false);
@@ -454,7 +575,7 @@ public class MainActivity extends Activity {
         mHzDescView.setText("接入显示器并开启投屏后，将自动读取当前显示器支持的所有刷新率档位");
         mHzDescView.setTextSize(12);
         mHzDescView.setTextColor(cTextSecondary);
-        mHzDescView.setPadding(0, dp(3), 0, dp(14));
+        mHzDescView.setPadding(0, dp(3), 0, dp(12));
         hzCard.addView(mHzDescView);
 
         mHzChipContainer = new LinearLayout(this);
@@ -503,15 +624,11 @@ public class MainActivity extends Activity {
             int end = Math.min(start + perRow, total);
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            if (start > 0) {
-                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                rlp.topMargin = dp(8);
-                mHzChipContainer.addView(row, rlp);
-            } else {
-                mHzChipContainer.addView(row, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-            }
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (start > 0) rlp.topMargin = dp(8);
+            mHzChipContainer.addView(row, rlp);
+
             for (int i = start; i < end; i++) {
                 final int hzVal = vals.get(i);
                 TextView chip = new TextView(this);
@@ -519,8 +636,9 @@ public class MainActivity extends Activity {
                 chip.setTextSize(14);
                 chip.setTypeface(Typeface.DEFAULT_BOLD);
                 chip.setGravity(Gravity.CENTER);
-                chip.setPadding(dp(6), dp(13), dp(6), dp(13));
+                chip.setPadding(dp(6), dp(12), dp(6), dp(12));
                 chip.setOnClickListener(v -> {
+                    haptic(v);
                     mSelectedHz = hzVal;
                     updateHzChipStyles();
                     saveConfig(true, false, false, false);
@@ -545,32 +663,34 @@ public class MainActivity extends Activity {
         modeCard.addView(modeTitle);
 
         TextView modeDesc = new TextView(this);
-        modeDesc.setText("黑屏投屏仅关闭平板背光（外接 2K 144Hz 正常输出），轻触平板屏幕即瞬间点亮");
+        modeDesc.setText("黑屏投屏仅关闭内屏背光，轻触屏幕瞬间点亮并自动拦截唤醒误触");
         modeDesc.setTextSize(12);
         modeDesc.setTextColor(cTextSecondary);
-        modeDesc.setPadding(0, dp(3), 0, dp(14));
+        modeDesc.setPadding(0, dp(3), 0, dp(12));
         modeCard.addView(modeDesc);
 
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
 
         mModeMirrorCard = new TextView(this);
-        mModeMirrorCard.setText("亮屏镜像模式\n双屏同步常亮 + 16:9 无黑边");
+        mModeMirrorCard.setText("亮屏镜像模式\n双屏同步常亮");
         mModeMirrorCard.setTextSize(13);
         mModeMirrorCard.setLineSpacing(dp(4), 1f);
-        mModeMirrorCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        mModeMirrorCard.setPadding(dp(14), dp(14), dp(14), dp(14));
         mModeMirrorCard.setOnClickListener(v -> {
+            haptic(v);
             mSelectedMode = HookConfig.MODE_MIRROR;
             updateModeCardStyles();
             saveConfig(false, true, false, false);
         });
 
         mModeBlackCard = new TextView(this);
-        mModeBlackCard.setText("黑屏投屏模式（触控点亮）\n熄灭内屏省电 · 摸屏即亮 · 拔线还原");
+        mModeBlackCard.setText("黑屏投屏（防误触唤醒）\n熄灭内屏省电 · 摸屏即亮");
         mModeBlackCard.setTextSize(13);
         mModeBlackCard.setLineSpacing(dp(4), 1f);
-        mModeBlackCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        mModeBlackCard.setPadding(dp(14), dp(14), dp(14), dp(14));
         mModeBlackCard.setOnClickListener(v -> {
+            haptic(v);
             mSelectedMode = HookConfig.MODE_BLACKSCREEN;
             updateModeCardStyles();
             saveConfig(false, true, false, false);
@@ -578,19 +698,21 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams mLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         LinearLayout.LayoutParams mLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        mLp2.leftMargin = dp(12);
+        mLp2.leftMargin = dp(10);
         modeRow.addView(mModeMirrorCard, mLp1);
         modeRow.addView(mModeBlackCard, mLp2);
         modeCard.addView(modeRow);
-        updateModeCardStyles();
 
-        addSpacer(modeCard, 14);
+        // Conditional auto-blank timeout section (visible only in blackscreen mode)
+        mTimeoutSection = new LinearLayout(this);
+        mTimeoutSection.setOrientation(LinearLayout.VERTICAL);
+        addSpacer(mTimeoutSection, 12);
         TextView toLabel = new TextView(this);
-        toLabel.setText("黑屏模式下：点亮后无触控自动重新熄屏时间");
+        toLabel.setText("点亮后无触控自动重新熄屏时间");
         toLabel.setTextSize(12);
         toLabel.setTextColor(cTextSecondary);
         toLabel.setPadding(0, 0, 0, dp(8));
-        modeCard.addView(toLabel);
+        mTimeoutSection.addView(toLabel);
 
         LinearLayout toRow = new LinearLayout(this);
         toRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -604,6 +726,7 @@ public class MainActivity extends Activity {
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(dp(6), dp(9), dp(6), dp(9));
             chip.setOnClickListener(v -> {
+                haptic(v);
                 mBlackTimeoutSec = sec;
                 updateTimeoutChipStyles();
                 saveConfig(false, HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode), false, false);
@@ -613,43 +736,196 @@ public class MainActivity extends Activity {
             toRow.addView(chip, lp);
             mTimeoutChips[i] = chip;
         }
-        modeCard.addView(toRow);
+        mTimeoutSection.addView(toRow);
+        modeCard.addView(mTimeoutSection);
+
+        updateModeCardStyles();
         updateTimeoutChipStyles();
         return modeCard;
     }
 
-    private LinearLayout buildDiagCard() {
+    private LinearLayout buildAdvancedCollapsibleCard() {
         LinearLayout card = makeCard();
-        TextView t = new TextView(this);
-        t.setText("实时硬件与逻辑诊断");
-        t.setTextSize(14);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setTextColor(cTextPrimary);
-        card.addView(t);
-        addSpacer(card, 10);
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
 
-        mDiagText = new TextView(this);
-        mDiagText.setTextSize(12);
-        mDiagText.setTextColor(cTextSecondary);
-        mDiagText.setBackground(roundedBox(cSurfaceAlt, cCardBorder, dp(12)));
-        mDiagText.setPadding(dp(14), dp(12), dp(14), dp(12));
-        mDiagText.setTypeface(Typeface.MONOSPACE);
-        card.addView(mDiagText);
+        TextView title = new TextView(this);
+        title.setText("高级与安全熔断设置");
+        title.setTextSize(14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(cTextPrimary);
+        header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView arrow = new TextView(this);
+        arrow.setText("展开 ▾");
+        arrow.setTextSize(12);
+        arrow.setTextColor(cAccent);
+        header.addView(arrow);
+        card.addView(header);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setVisibility(View.GONE);
+        addSpacer(body, 10);
+
+        mSwitchEnabled = new Switch(this);
+        mSwitchEnabled.setText("启用模块（关闭即熔断放行系统原逻辑）");
+        mSwitchEnabled.setTextColor(cTextPrimary);
+        mSwitchEnabled.setTextSize(13);
+        mSwitchEnabled.setChecked(mPrefs.getBoolean("enabled", true));
+        mSwitchEnabled.setPadding(0, dp(4), 0, dp(6));
+        mSwitchEnabled.setOnCheckedChangeListener((b, c) -> saveConfig(false, true, false, false));
+        body.addView(mSwitchEnabled);
+
+        mSwitchDryRun = new Switch(this);
+        mSwitchDryRun.setText("Dry-Run 仅打日志模式（排查 Hook 用）");
+        mSwitchDryRun.setTextColor(cTextSecondary);
+        mSwitchDryRun.setTextSize(12);
+        mSwitchDryRun.setChecked(mPrefs.getBoolean("dry_run", false));
+        mSwitchDryRun.setPadding(0, dp(4), 0, dp(10));
+        mSwitchDryRun.setOnCheckedChangeListener((b, c) -> saveConfig(false, false, false, false));
+        body.addView(mSwitchDryRun);
+
+        TextView btnRedeploy = makeActionPill("重新部署/修复后台守护（v" + APP_VERSION + "）", cAccent, cAccentSoft);
+        btnRedeploy.setOnClickListener(v -> {
+            haptic(v);
+            deployBundledDaemon();
+        });
+        body.addView(btnRedeploy);
+
+        card.addView(body);
+        header.setOnClickListener(v -> {
+            haptic(v);
+            boolean show = body.getVisibility() != View.VISIBLE;
+            body.setVisibility(show ? View.VISIBLE : View.GONE);
+            arrow.setText(show ? "收起 ▴" : "展开 ▾");
+        });
         return card;
     }
 
+    private LinearLayout buildDiagCollapsibleCard() {
+        LinearLayout card = makeCard();
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("实时硬件与逻辑诊断");
+        title.setTextSize(14);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(cTextPrimary);
+        header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView arrow = new TextView(this);
+        arrow.setText("展开 ▾");
+        arrow.setTextSize(12);
+        arrow.setTextColor(cAccent);
+        header.addView(arrow);
+        card.addView(header);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setVisibility(View.GONE);
+        addSpacer(body, 10);
+
+        mDiagText = new TextView(this);
+        mDiagText.setTextSize(11);
+        mDiagText.setTextColor(cTextSecondary);
+        mDiagText.setBackground(roundedBox(cSurfaceAlt, cCardBorder, dp(10)));
+        mDiagText.setPadding(dp(12), dp(10), dp(12), dp(10));
+        mDiagText.setTypeface(Typeface.MONOSPACE);
+        body.addView(mDiagText);
+        addSpacer(body, 8);
+
+        TextView btnCopy = makeActionPill("一键复制诊断信息（便于反馈问题）", cTextPrimary, cSurfaceAlt);
+        btnCopy.setOnClickListener(v -> {
+            haptic(v);
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("ColorCast Diagnostics", mLastDiagRaw));
+                Toast.makeText(this, "已复制诊断信息到剪贴板", Toast.LENGTH_SHORT).show();
+            }
+        });
+        body.addView(btnCopy);
+
+        card.addView(body);
+        header.setOnClickListener(v -> {
+            haptic(v);
+            boolean show = body.getVisibility() != View.VISIBLE;
+            body.setVisibility(show ? View.VISIBLE : View.GONE);
+            arrow.setText(show ? "收起 ▴" : "展开 ▾");
+        });
+        return card;
+    }
+
+    private void deployBundledDaemon() {
+        Toast.makeText(this, "正在部署 ColorCast v" + APP_VERSION + " 后台守护...", Toast.LENGTH_SHORT).show();
+        mRootExec.execute(() -> {
+            try {
+                File tmpSh = copyAssetToCache("ext_display_16x9.sh");
+                File tmpBin = copyAssetToCache("touch_wake_grab");
+                String cmd = "mkdir -p " + DAEMON_DIR
+                        + " && cp '" + tmpSh.getAbsolutePath() + "' " + DAEMON_SCRIPT
+                        + " && cp '" + tmpBin.getAbsolutePath() + "' " + GRAB_BIN
+                        + " && chmod 755 " + DAEMON_SCRIPT + " " + GRAB_BIN
+                        + " && sh -n " + DAEMON_SCRIPT
+                        + " && if [ -f /dev/.ext_display_16x9.pid ]; then kill -9 $(cat /dev/.ext_display_16x9.pid 2>/dev/null) 2>/dev/null; rm -f /dev/.ext_display_16x9.pid; fi"
+                        + " && " + DAEMON_SCRIPT
+                        + " && echo DEPLOY_OK";
+                String out = runSu(cmd);
+                boolean ok = out.contains("DEPLOY_OK");
+                runOnUiThread(() -> {
+                    Toast.makeText(this,
+                            ok ? "后台守护 v" + APP_VERSION + " 部署成功！" : "部署失败，请检查 Root 权限",
+                            Toast.LENGTH_SHORT).show();
+                    refreshDisplayStatus();
+                });
+            } catch (Throwable t) {
+                runOnUiThread(() -> Toast.makeText(this, "部署异常: " + t.getMessage(), Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private File copyAssetToCache(String name) throws Exception {
+        File out = new File(getCacheDir(), name);
+        try (InputStream in = getAssets().open(name);
+             FileOutputStream fos = new FileOutputStream(out)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+            }
+        }
+        return out;
+    }
+
     private void runCastToggle(boolean enable) {
-        new Thread(() -> {
+        mRootExec.execute(() -> {
             String out = runSu(DAEMON_SCRIPT + (enable ? " --cast-enable" : " --cast-disable"));
             runOnUiThread(() -> Toast.makeText(this,
-                    out.isEmpty() ? "请先在 KernelSU 管理器授予本应用 Root 权限" : out,
+                    out.isEmpty() ? "请先授予 ColorCast Root 权限并部署后台守护" : out,
                     Toast.LENGTH_SHORT).show());
             try {
                 Thread.sleep(enable ? 1800 : 1000);
             } catch (InterruptedException ignored) {
             }
             runOnUiThread(this::refreshDisplayStatus);
-        }).start();
+        });
+    }
+
+    private void runScriptAction(String args, boolean refreshAfter) {
+        mRootExec.execute(() -> {
+            String out = runSu(DAEMON_SCRIPT + " " + args);
+            runOnUiThread(() -> {
+                Toast.makeText(this,
+                        out.isEmpty() ? "请先授予 ColorCast Root 权限" : out,
+                        Toast.LENGTH_SHORT).show();
+                if (refreshAfter) {
+                    scheduleRefresh(400);
+                }
+            });
+        });
     }
 
     private void updateCastButtonStyles() {
@@ -678,21 +954,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void runScriptAction(String args) {
-        new Thread(() -> {
-            String out = runSu(DAEMON_SCRIPT + " " + args);
-            runOnUiThread(() -> Toast.makeText(this,
-                    out.isEmpty() ? "请先在 KernelSU 管理器授予本应用 Root 权限" : out,
-                    Toast.LENGTH_SHORT).show());
-        }).start();
-    }
-
     private void updateHzChipStyles() {
         for (int i = 0; i < mDynamicHzValues.size(); i++) {
             boolean active = (mDynamicHzValues.get(i) == mSelectedHz);
             TextView chip = mDynamicHzChips.get(i);
             chip.setTextColor(active ? Color.WHITE : cTextPrimary);
-            chip.setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(12)));
+            chip.setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(11)));
         }
     }
 
@@ -700,7 +967,7 @@ public class MainActivity extends Activity {
         for (int i = 0; i < mRatioValues.length; i++) {
             boolean active = mRatioValues[i].equals(mSelectedRatio);
             mRatioChips[i].setTextColor(active ? Color.WHITE : cTextPrimary);
-            mRatioChips[i].setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(12)));
+            mRatioChips[i].setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(11)));
         }
     }
 
@@ -710,6 +977,20 @@ public class MainActivity extends Activity {
             mNavChips[i].setTextColor(active ? Color.WHITE : cTextPrimary);
             mNavChips[i].setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(11)));
         }
+    }
+
+    private void updateLiveNavButtons() {
+        if (mBtnNavThree == null || mBtnNavGest == null) return;
+        boolean isThree = "threebutton".equals(mLiveNavState);
+        boolean isGest = "gestural".equals(mLiveNavState);
+
+        mBtnNavThree.setText(isThree ? "● 当前：虚拟三键" : "立即切虚拟三键");
+        mBtnNavThree.setTextColor(isThree ? cAccent : cTextPrimary);
+        mBtnNavThree.setBackground(roundedBox(isThree ? cAccentSoft : cSurfaceAlt, isThree ? cAccent : cCardBorder, dp(11)));
+
+        mBtnNavGest.setText(isGest ? "● 当前：全面屏手势" : "立即切全面屏手势");
+        mBtnNavGest.setTextColor(isGest ? cAccent : cTextPrimary);
+        mBtnNavGest.setBackground(roundedBox(isGest ? cAccentSoft : cSurfaceAlt, isGest ? cAccent : cCardBorder, dp(11)));
     }
 
     private void updateNavExitDesc() {
@@ -738,11 +1019,15 @@ public class MainActivity extends Activity {
         boolean isBlack = HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode);
         mModeMirrorCard.setTextColor(!isBlack ? cAccent : cTextPrimary);
         mModeMirrorCard.setTypeface(!isBlack ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        mModeMirrorCard.setBackground(roundedBox(!isBlack ? cAccentSoft : cSurfaceAlt, !isBlack ? cAccent : cCardBorder, dp(14)));
+        mModeMirrorCard.setBackground(roundedBox(!isBlack ? cAccentSoft : cSurfaceAlt, !isBlack ? cAccent : cCardBorder, dp(12)));
 
         mModeBlackCard.setTextColor(isBlack ? cAccent : cTextPrimary);
         mModeBlackCard.setTypeface(isBlack ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        mModeBlackCard.setBackground(roundedBox(isBlack ? cAccentSoft : cSurfaceAlt, isBlack ? cAccent : cCardBorder, dp(14)));
+        mModeBlackCard.setBackground(roundedBox(isBlack ? cAccentSoft : cSurfaceAlt, isBlack ? cAccent : cCardBorder, dp(12)));
+
+        if (mTimeoutSection != null) {
+            mTimeoutSection.setVisibility(isBlack ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void saveConfig(boolean applyHwcNow, boolean applyBlackscreenNow, boolean applyRatioNow, boolean applyNavNow) {
@@ -763,7 +1048,7 @@ public class MainActivity extends Activity {
                 .apply();
 
         final boolean extLive = mExtConnectedNow;
-        new Thread(() -> {
+        mRootExec.execute(() -> {
             runSu("setprop debug.fhaz.ext_hook ''");
             String msg = null;
             if (applyHwcNow && enabled && !dryRun && mSelectedHz > 0) {
@@ -771,7 +1056,7 @@ public class MainActivity extends Activity {
                 if (out.startsWith("OK:")) {
                     msg = "硬件已切换至 " + (mSelectedHz >= 900 ? "最高刷新率" : (mSelectedHz + " Hz"));
                 } else {
-                    msg = out.isEmpty() ? "已保存；请在 KernelSU 授权本应用 Root 以实时切档" : out;
+                    msg = out.isEmpty() ? "已保存；请授权 Root 并部署后台守护" : out;
                 }
             }
             if (applyRatioNow) {
@@ -794,13 +1079,13 @@ public class MainActivity extends Activity {
                 } else {
                     String navName = "keep".equals(mSelectedNavMode) ? "保持当前"
                             : ("threebutton".equals(mSelectedNavMode) ? "虚拟三键" : "全面屏手势");
-                    msg = "已保存投屏时导航模式：" + navName + "（投屏时生效；现在切换请点下方立即切换）";
+                    msg = "已保存投屏时导航模式：" + navName + "（投屏时生效；现在切换请点下方按钮）";
                 }
             }
             if (applyBlackscreenNow) {
                 if (enabled && !dryRun && HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode)) {
                     String out = runSu(DAEMON_SCRIPT + " --blackscreen-start " + mBlackTimeoutSec);
-                    msg = out.isEmpty() ? "已保存；请在 KernelSU 授权 Root 以启用黑屏投屏" : out;
+                    msg = out.isEmpty() ? "已保存；请授权 Root 以启用黑屏投屏" : out;
                 } else {
                     String out = runSu(DAEMON_SCRIPT + " --blackscreen-stop");
                     if (!out.isEmpty()) msg = out;
@@ -814,15 +1099,14 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, finalMsg, Toast.LENGTH_SHORT).show();
                 refreshDisplayStatus();
             });
-        }).start();
+        });
     }
 
     private void refreshDisplayStatus() {
-        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         StringBuilder logicalSb = new StringBuilder();
         boolean hasLogicalExt = false;
-        if (dm != null) {
-            for (Display d : dm.getDisplays()) {
+        if (mDisplayManager != null) {
+            for (Display d : mDisplayManager.getDisplays()) {
                 Display.Mode m = d.getMode();
                 boolean isExt = d.getDisplayId() != Display.DEFAULT_DISPLAY;
                 if (isExt) hasLogicalExt = true;
@@ -835,14 +1119,19 @@ public class MainActivity extends Activity {
         }
         final String logicalInfo = logicalSb.toString().trim();
         final boolean extPresent = hasLogicalExt;
-        mExtConnectedNow = hasLogicalExt;
 
-        new Thread(() -> {
+        mRootExec.execute(() -> {
             String uidOut = runSu("id");
             boolean hasRoot = uidOut.contains("uid=0");
+            String daemonVer = hasRoot ? runSu("[ -x " + DAEMON_SCRIPT + " ] && " + DAEMON_SCRIPT + " --version 2>/dev/null") : "";
+            boolean grabReady = hasRoot && !runSu("[ -x " + GRAB_BIN + " ] && echo OK").isEmpty();
+            boolean needDeploy = hasRoot && (!APP_VERSION.equals(daemonVer.trim()) || !grabReady);
+
             String hwc = hasRoot ? runSu(DAEMON_SCRIPT + " --status") : "";
             String castRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --cast-status") : "";
             String hzRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --list-hz") : "";
+            String navRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --nav-status") : "";
+
             String parsedCastState = extractGroup(castRaw, "CAST_STATE=([a-z]+)");
             if (parsedCastState.isEmpty()) {
                 parsedCastState = extPresent ? "active" : "unplugged";
@@ -851,11 +1140,22 @@ public class MainActivity extends Activity {
             final String maxRes = extractGroup(hzRaw, "MAX_RES=([0-9]+x[0-9]+)");
             final String availStr = extractGroup(hzRaw, "AVAILABLE_HZ=([0-9,]+)");
             final int[] availHz = parseIntList(availStr);
+            final String liveNav = extractGroup(navRaw, "NAV_STATE=([a-z]+)");
 
             runOnUiThread(() -> {
                 mCastState = castState;
                 mExtConnectedNow = "active".equals(castState) || extPresent;
+                mLiveNavState = liveNav;
                 updateCastButtonStyles();
+                updateLiveNavButtons();
+
+                mDeployBanner.setVisibility(needDeploy ? View.VISIBLE : View.GONE);
+                if (needDeploy) {
+                    mDeployBannerText.setText(daemonVer.isEmpty()
+                            ? "检测到后台守护脚本未部署，点击右侧一键安装（v" + APP_VERSION + "）"
+                            : "后台守护有新版本（当前 " + daemonVer + " → v" + APP_VERSION + "）");
+                }
+
                 if ("active".equals(castState)) {
                     rebuildHzChips(availHz, maxRes);
                 } else {
@@ -863,11 +1163,11 @@ public class MainActivity extends Activity {
                 }
 
                 if (hasRoot) {
-                    mBadgeRoot.setText("● Root 权限就绪");
+                    mBadgeRoot.setText("● Root 就绪");
                     mBadgeRoot.setTextColor(cGreen);
                     mBadgeRoot.setBackground(roundedBox(cGreenSoft, 0, dp(20)));
                 } else {
-                    mBadgeRoot.setText("● 需在 KernelSU 授权 Root");
+                    mBadgeRoot.setText("● 需授权 Root");
                     mBadgeRoot.setTextColor(cAmber);
                     mBadgeRoot.setBackground(roundedBox(cAmberSoft, 0, dp(20)));
                 }
@@ -875,23 +1175,33 @@ public class MainActivity extends Activity {
                 String hwRes = extractGroup(hwc, "Display WxH:\\s*([0-9]+x[0-9]+)");
                 String hwFps = extractGroup(hwc, "cur:([0-9]+)");
                 String hwCfg = extractGroup(hwc, "active config index:\\s*([0-9]+)");
+                String innerLabel = HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode) ? "平板内屏 [黑屏待唤醒]" : "平板内屏 [亮屏]";
 
                 if ("standby".equals(castState)) {
                     mHeroFpsView.setText("已插线 · 未开启投屏");
                     mHeroFpsView.setTextColor(cAmber);
                     mHeroSubView.setText("物理线已连接；点击下方「开启投屏」即可随时输出，无需重新拔插");
+                    mHeroTopoBadge.setText("平板内屏 [原生比例]  ✕  外接显示器 [待机]");
+                    mHeroTopoBadge.setTextColor(cAmber);
+                    mHeroTopoBadge.setBackground(roundedBox(cAmberSoft, 0, dp(14)));
                 } else if (!hwFps.isEmpty() && !hwRes.isEmpty()) {
                     mHeroFpsView.setText(hwRes + "  ·  " + hwFps + " Hz");
                     mHeroFpsView.setTextColor(cGreen);
-                    mHeroSubView.setText("高通 HWC 硬件实测输出（activeConfig=" + hwCfg + "）· 逻辑层 SF 缓存显示 60Hz 属正常现象");
+                    mHeroSubView.setText("高通 HWC 硬件实测输出（activeConfig=" + hwCfg + "）");
+                    mHeroTopoBadge.setText(innerLabel + "  ⇄  外接屏 [" + hwRes + " · " + hwFps + "Hz]");
+                    mHeroTopoBadge.setTextColor(cGreen);
+                    mHeroTopoBadge.setBackground(roundedBox(cGreenSoft, 0, dp(14)));
                 } else if (!extPresent) {
                     mHeroFpsView.setText("未接入外接显示器");
                     mHeroFpsView.setTextColor(cTextSecondary);
-                    mHeroSubView.setText("插入扩展坞或 C-to-DP 线后将自动检测");
+                    mHeroSubView.setText("插入扩展坞或直连线后将自动检测");
+                    mHeroTopoBadge.setText("平板内屏 [原生模式]  ·  未连接外接屏");
+                    mHeroTopoBadge.setTextColor(cTextSecondary);
+                    mHeroTopoBadge.setBackground(roundedBox(cSurfaceAlt, 0, dp(14)));
                 } else if (!hasRoot) {
-                    mHeroFpsView.setText("外接屏已接入（需 Root 读取真实帧率）");
+                    mHeroFpsView.setText("外接屏已接入（需 Root）");
                     mHeroFpsView.setTextColor(cAmber);
-                    mHeroSubView.setText("请在 KernelSU 管理器中授予「ColorOS 外接屏控制」Root 权限");
+                    mHeroSubView.setText("请在 Root 管理器中授予 ColorCast Root 权限");
                 } else {
                     mHeroFpsView.setText("外接屏已接入");
                     mHeroFpsView.setTextColor(cAccent);
@@ -899,14 +1209,19 @@ public class MainActivity extends Activity {
                 }
 
                 StringBuilder diag = new StringBuilder();
-                diag.append(logicalInfo);
+                diag.append("ColorCast v").append(APP_VERSION)
+                        .append(" | daemon=").append(daemonVer.isEmpty() ? "missing" : daemonVer)
+                        .append(" | cast=").append(castState)
+                        .append(" | nav=").append(liveNav.isEmpty() ? "unknown" : liveNav)
+                        .append("\n\n").append(logicalInfo);
                 if (!hwc.isEmpty()) {
                     diag.append("\n\n[Composer3 硬件实测]\n").append(hwc);
                 }
                 diag.append("\n\n应急熔断: su -c \"setprop debug.fhaz.ext_hook disabled\"");
-                mDiagText.setText(diag.toString());
+                mLastDiagRaw = diag.toString();
+                mDiagText.setText(mLastDiagRaw);
             });
-        }).start();
+        });
     }
 
     private int[] parseIntList(String csv) {
@@ -948,11 +1263,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void haptic(View v) {
+        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+    }
+
     private LinearLayout makeCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(18), dp(20), dp(18));
-        card.setBackground(roundedBox(cCard, cCardBorder, dp(18)));
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        card.setBackground(roundedBox(cCard, cCardBorder, dp(16)));
         return card;
     }
 
@@ -964,7 +1283,7 @@ public class MainActivity extends Activity {
         tv.setTextColor(fg);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(10), dp(10), dp(10), dp(10));
-        tv.setBackground(roundedBox(bg, cCardBorder, dp(12)));
+        tv.setBackground(roundedBox(bg, cCardBorder, dp(11)));
         return tv;
     }
 

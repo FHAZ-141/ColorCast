@@ -1,18 +1,48 @@
 #!/system/bin/sh
-# ColorOS 16 / Android 16 External Display Controller Daemon (Qualcomm Snapdragon)
+# ColorCast - ColorOS 16 / Android 16 External Display Controller Daemon (Qualcomm Snapdragon)
 # Location: /data/adb/service.d/ext_display_16x9.sh (chmod 755, LF line endings)
 # Safety: Pure userspace runtime control; never modifies boot/system/vendor partitions.
 
+SCRIPT_VERSION="2.0.0"
 RELOAD_LAUNCHER=1
 POLL_INTERVAL=2
-DRM_STATUS="/sys/class/drm/card0-DP-1/status"
 PID_FILE="/dev/.ext_display_16x9.pid"
 BL_PID_FILE="/dev/.ext_blackscreen.pid"
 BL_SAVED_FILE="/dev/.ext_saved_bl"
-BL_NODE="/sys/class/backlight/panel0-backlight/brightness"
 GRAB_BIN="/data/adb/service.d/touch_wake_grab"
 LOG_FILE="/data/local/tmp/ext_display_16x9.log"
 QTI_SVC="vendor.qti.hardware.display.config.IDisplayConfig/default"
+
+find_drm_status_node() {
+    if [ -r "/sys/class/drm/card0-DP-1/status" ]; then
+        echo "/sys/class/drm/card0-DP-1/status"
+        return 0
+    fi
+    for p in /sys/class/drm/card*-DP-*/status /sys/class/drm/card*-HDMI-*/status; do
+        if [ -r "$p" ]; then
+            echo "$p"
+            return 0
+        fi
+    done
+    echo ""
+}
+
+find_backlight_node() {
+    if [ -w "/sys/class/backlight/panel0-backlight/brightness" ]; then
+        echo "/sys/class/backlight/panel0-backlight/brightness"
+        return 0
+    fi
+    for p in /sys/class/backlight/*/brightness; do
+        if [ -w "$p" ]; then
+            echo "$p"
+            return 0
+        fi
+    done
+    echo "/sys/class/backlight/panel0-backlight/brightness"
+}
+
+DRM_STATUS="$(find_drm_status_node)"
+BL_NODE="$(find_backlight_node)"
 
 log() {
     printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
@@ -22,14 +52,24 @@ log() {
 }
 
 find_touch_device() {
+    fallback=""
     for d in /sys/class/input/event*; do
         [ -r "$d/device/name" ] || continue
         IFS= read -r nm < "$d/device/name" 2>/dev/null
-        if [ "$nm" = "touchpanel" ]; then
-            echo "/dev/input/$(basename "$d")"
-            return 0
-        fi
+        case "$nm" in
+            touchpanel)
+                echo "/dev/input/$(basename "$d")"
+                return 0
+                ;;
+            *touch*|*Touch*|*fts_ts*|*goodix*|*synaptics*|*sec_ts*|*gt9*)
+                [ -z "$fallback" ] && fallback="/dev/input/$(basename "$d")"
+                ;;
+        esac
     done
+    if [ -n "$fallback" ]; then
+        echo "$fallback"
+        return 0
+    fi
     echo "/dev/input/event4"
 }
 
@@ -425,7 +465,30 @@ cast_disable() {
     fi
 }
 
+print_nav_status() {
+    if cmd overlay list --user 0 2>/dev/null | grep -q '\[x\] com.android.internal.systemui.navbar.threebutton'; then
+        echo "NAV_STATE=threebutton"
+    elif cmd overlay list --user 0 2>/dev/null | grep -q '\[x\] com.android.internal.systemui.navbar.gestural'; then
+        echo "NAV_STATE=gestural"
+    else
+        nm="$(settings get --user 0 secure navigation_mode 2>/dev/null)"
+        if [ "$nm" = "0" ]; then
+            echo "NAV_STATE=threebutton"
+        else
+            echo "NAV_STATE=gestural"
+        fi
+    fi
+}
+
 case "$1" in
+    --version)
+        echo "$SCRIPT_VERSION"
+        exit 0
+        ;;
+    --nav-status)
+        print_nav_status
+        exit 0
+        ;;
     --cast-status)
         print_cast_status
         exit 0

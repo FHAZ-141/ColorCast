@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ColorOS 外接屏控制</string>
-    <string name="xposed_desc">ColorOS 16 有线外接屏镜像/独立扩展屏切换与 60/120/144Hz 刷新率解锁（含安全熔断开关）</string>
+    <string name="app_name">ColorCast</string>
+    <string name="xposed_desc">ColorCast：ColorOS 16 / Android 16 有线外接屏增强（动态高刷解锁、应用内投屏开关、自适应比例、黑屏防误触唤醒与导航联动）</string>
 </resources>
