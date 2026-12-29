@@ -658,13 +658,19 @@ public class MainActivity extends Activity {
                     msg = "已保存投屏比例：" + ("native".equals(mSelectedRatio) ? "原生 7:5" : mSelectedRatio) + "（投屏时生效）";
                 }
             }
-            if (applyNavNow && extLive) {
-                if ("threebutton".equals(mSelectedNavMode)) {
-                    String out = runSu(DAEMON_SCRIPT + " --nav-threebutton");
-                    if (!out.isEmpty()) msg = out;
-                } else if ("gestural".equals(mSelectedNavMode)) {
-                    String out = runSu(DAEMON_SCRIPT + " --nav-gestural");
-                    if (!out.isEmpty()) msg = out;
+            if (applyNavNow) {
+                if (extLive) {
+                    if ("threebutton".equals(mSelectedNavMode)) {
+                        String out = runSu(DAEMON_SCRIPT + " --nav-threebutton");
+                        if (!out.isEmpty()) msg = out;
+                    } else if ("gestural".equals(mSelectedNavMode)) {
+                        String out = runSu(DAEMON_SCRIPT + " --nav-gestural");
+                        if (!out.isEmpty()) msg = out;
+                    }
+                } else {
+                    String navName = "keep".equals(mSelectedNavMode) ? "保持当前"
+                            : ("threebutton".equals(mSelectedNavMode) ? "虚拟三键" : "全面屏手势");
+                    msg = "已保存投屏时导航模式：" + navName + "（投屏时生效；现在切换请点下方立即切换）";
                 }
             }
             if (applyBlackscreenNow) {

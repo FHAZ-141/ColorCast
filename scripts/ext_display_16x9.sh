@@ -206,23 +206,39 @@ print_hwc_status() {
 }
 
 set_nav_threebutton() {
-    cmd overlay disable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
-    cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1 || \
-        cmd overlay enable com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
-    settings put secure hide_navigationbar_enable 0 >/dev/null 2>&1
-    settings put secure navigation_mode 0 >/dev/null 2>&1
-    log "NAV -> switched to three-button bar (hide_nav=0, nav_mode=0)"
-    echo "OK: 已切换为虚拟三键导航"
+    settings put --user 0 secure hide_navigationbar_enable 0 >/dev/null 2>&1
+    settings put --user 0 secure navigation_mode 0 >/dev/null 2>&1
+    cmd overlay disable --user 0 com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
+    cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1 || \
+        cmd overlay enable --user 0 com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
+    if cmd overlay list --user 0 2>/dev/null | grep -q '\[x\] com.android.internal.systemui.navbar.threebutton'; then
+        log "NAV -> switched to three-button bar (hide_nav=0, nav_mode=0)"
+        echo "OK: 已切换为虚拟三键导航"
+        return 0
+    else
+        log "NAV -> FAILED switching to three-button bar"
+        echo "ERR: 切换虚拟三键失败"
+        return 1
+    fi
 }
 
 set_nav_gestural() {
-    cmd overlay disable com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
-    cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || \
-        cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
-    settings put secure hide_navigationbar_enable 3 >/dev/null 2>&1
-    settings put secure navigation_mode 2 >/dev/null 2>&1
-    log "NAV -> switched to full-screen gestural (hide_nav=3, nav_mode=2)"
-    echo "OK: 已切换为全面屏手势"
+    # ColorOS 16: writing 2 to hide_navigationbar_enable triggers the system observer
+    # to switch NavigationModeController + Launcher Taskbar to NO_BUTTON (and normalizes to 3).
+    settings put --user 0 secure hide_navigationbar_enable 2 >/dev/null 2>&1
+    settings put --user 0 secure navigation_mode 2 >/dev/null 2>&1
+    cmd overlay disable --user 0 com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
+    cmd overlay enable-exclusive --user 0 --category com.android.internal.systemui.navbar.gestural >/dev/null 2>&1 || \
+        cmd overlay enable --user 0 com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
+    if cmd overlay list --user 0 2>/dev/null | grep -q '\[x\] com.android.internal.systemui.navbar.gestural'; then
+        log "NAV -> switched to full-screen gestural (hide_nav=2->3, nav_mode=2)"
+        echo "OK: 已切换为全面屏手势"
+        return 0
+    else
+        log "NAV -> FAILED switching to full-screen gestural"
+        echo "ERR: 切换全面屏手势失败"
+        return 1
+    fi
 }
 
 apply_aspect_ratio() {
@@ -400,6 +416,7 @@ restore_native() {
         log "Restored native wm size & density (7:5)"
     fi
     if [ "$CFG_NAV_SWITCH_ON_EXIT" = "1" ]; then
+        sleep 0.5
         if [ "$CFG_NAV_MODE" = "threebutton" ]; then
             set_nav_gestural >/dev/null 2>&1
         elif [ "$CFG_NAV_MODE" = "gestural" ]; then
