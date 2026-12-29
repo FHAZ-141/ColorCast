@@ -4,10 +4,10 @@
 
 > **安全边界**：全程仅运行在 `/data/adb/` 用户态与 `system_server` 内存 Hook，**绝不修改 `boot_a` / `init_boot_a` / `system` / `vendor` 分区**，兼容双系统 UniXNU 引导。
 
-## 核心能力（v1.3.0）
-1. **镜像模式 vs 独立 16:9 扩展屏 / 桌面模式切换**（LSPosed / Vector `system` 作用域）：
-   - `extended`（独立扩展屏）：解除外接屏 `MirrorRoot`，外接屏原生点对点 **2560×1440 无黑边** 独立输出 + 独立导航栏，平板内屏保持原生 7:5 与完整手势。
-   - `mirror`（镜像模式）：保留原厂镜像并自动联动 16:9 无黑边自适应（`1908×3392` / `400 dpi`）。
+## 核心能力（v1.4.0）
+1. **亮屏镜像 vs 黑屏投屏（触控点亮）实时切换**：
+   - **黑屏投屏模式（Black Screen Mirror）**：仅关闭平板内屏背光（`/sys/class/backlight/panel0-backlight/brightness -> 0`），外接 2K 144Hz 画面保持完整输出；内核零耗电 `getevent` 监听触控，**轻触平板屏幕瞬间点亮**，无触控操作（可选 `5s / 8s / 15s / 30s`）自动重新熄屏，拔线自动还原。
+   - **亮屏镜像模式**：双屏同步常亮 + 自动 16:9 无黑边自适应（`1908×3392` / `400 dpi`）。
 2. **解锁 HDMI 2.0 扩展坞 60Hz 锁死 → 最高 2560×1440 @ 144Hz（DP 1.4 最高 180Hz）**：
    - 通过高通 `vendor.qti.hardware.display.config.IDisplayConfig/default`（AIDL V14 `tx 6 setActiveConfig(EXTERNAL=2, hwcId)`）动态匹配并切换高通 HWC/SDM 硬件 CRTC 档位，突破 SurfaceFlinger Follower Display 限制。
    - 实测 ULT-unite HDMI 2.0 扩展坞 + SKYWORTH F27G30Q Pro 稳定输出 **2560×1440 @ 144Hz**（`LM_Split: true`）。

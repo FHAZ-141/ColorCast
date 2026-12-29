@@ -4,9 +4,13 @@
 # Safety: Pure userspace runtime control; never touches boot_a/init_boot_a/system/vendor.
 #
 # Modes:
-#   --apply-hz <hz|max>  : Immediately switch external display HWC config via QTI IDisplayConfig
-#   --status             : Print external display Qualcomm Composer3 hardware FPS & active config
-#   --daemon             : Background hotplug monitor (auto-coordinates 16:9 mirror vs extended + HWC Hz)
+#   --apply-hz <hz|max>          : Immediately switch external display HWC config via QTI IDisplayConfig
+#   --status                     : Print external display Qualcomm Composer3 hardware FPS & active config
+#   --nav-threebutton            : Switch to 3-button navigation bar
+#   --nav-gestural               : Restore full-screen gestural navigation
+#   --blackscreen-start [sec]    : Start touch-wake black-screen watcher (turns off tablet backlight, wakes on touch)
+#   --blackscreen-stop           : Stop black-screen watcher and immediately restore tablet backlight
+#   --daemon                     : Background hotplug monitor
 
 TARGET_SIZE="1908x3392"
 TARGET_DENSITY="400"
@@ -14,6 +18,9 @@ RELOAD_LAUNCHER=1
 POLL_INTERVAL=2
 DRM_STATUS="/sys/class/drm/card0-DP-1/status"
 PID_FILE="/dev/.ext_display_16x9.pid"
+BL_PID_FILE="/dev/.ext_blackscreen.pid"
+BL_SAVED_FILE="/dev/.ext_saved_bl"
+BL_NODE="/sys/class/backlight/panel0-backlight/brightness"
 LOG_FILE="/data/local/tmp/ext_display_16x9.log"
 QTI_SVC="vendor.qti.hardware.display.config.IDisplayConfig/default"
 
@@ -22,6 +29,103 @@ log() {
     if [ -f "$LOG_FILE" ] && [ "$(wc -l < "$LOG_FILE" 2>/dev/null)" -gt 200 ]; then
         tail -n 100 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv "${LOG_FILE}.tmp" "$LOG_FILE"
     fi
+}
+
+find_touch_device() {
+    for d in /sys/class/input/event*; do
+        [ -r "$d/device/name" ] || continue
+        IFS= read -r nm < "$d/device/name" 2>/dev/null
+        if [ "$nm" = "touchpanel" ]; then
+            echo "/dev/input/$(basename "$d")"
+            return 0
+        fi
+    done
+    echo "/dev/input/event4"
+}
+
+restore_backlight() {
+    [ -w "$BL_NODE" ] || return 0
+    saved=""
+    [ -r "$BL_SAVED_FILE" ] && IFS= read -r saved < "$BL_SAVED_FILE" 2>/dev/null
+    cur=""
+    IFS= read -r cur < "$BL_NODE" 2>/dev/null
+    if [ -z "$saved" ] || [ "$saved" -le 0 ] 2>/dev/null; then
+        saved=400
+    fi
+    if [ "$cur" = "0" ] || [ -z "$cur" ]; then
+        echo "$saved" > "$BL_NODE" 2>/dev/null
+    fi
+}
+
+save_and_blank_backlight() {
+    [ -w "$BL_NODE" ] || return 0
+    cur=""
+    IFS= read -r cur < "$BL_NODE" 2>/dev/null
+    if [ -n "$cur" ] && [ "$cur" -gt 0 ] 2>/dev/null; then
+        echo "$cur" > "$BL_SAVED_FILE"
+    fi
+    echo 0 > "$BL_NODE" 2>/dev/null
+}
+
+stop_blackscreen() {
+    if [ -f "$BL_PID_FILE" ]; then
+        bpid="$(cat "$BL_PID_FILE" 2>/dev/null)"
+        if [ -n "$bpid" ] && [ -d "/proc/$bpid" ]; then
+            kill "$bpid" 2>/dev/null
+            # Also clean up any child getevent waiting on touchpanel
+            pkill -P "$bpid" 2>/dev/null
+        fi
+        rm -f "$BL_PID_FILE"
+    fi
+    restore_backlight
+    log "BLACKSCREEN -> stopped & restored tablet backlight"
+}
+
+run_blackscreen_watcher() {
+    idle_sec="$1"
+    [ -z "$idle_sec" ] && idle_sec=8
+    [ "$idle_sec" -lt 3 ] 2>/dev/null && idle_sec=3
+
+    stop_blackscreen
+    touch_dev="$(find_touch_device)"
+    log "BLACKSCREEN -> watcher starting (idle=${idle_sec}s, touch=$touch_dev)"
+
+    (
+        echo "$$" > "$BL_PID_FILE"
+        trap 'restore_backlight; rm -f "$BL_PID_FILE"; exit 0' INT TERM EXIT
+
+        # Immediately blank the tablet backlight
+        save_and_blank_backlight
+        is_blank=1
+
+        while true; do
+            if [ "$is_blank" = "1" ]; then
+                # Wait up to 2s for any touch on tablet screen; 0% CPU kernel poll
+                if timeout 2 getevent -c 1 "$touch_dev" >/dev/null 2>&1; then
+                    restore_backlight
+                    is_blank=0
+                else
+                    # Re-assert 0 in case auto-brightness nudged backlight
+                    cur=""
+                    IFS= read -r cur < "$BL_NODE" 2>/dev/null
+                    if [ -n "$cur" ] && [ "$cur" != "0" ]; then
+                        echo "$cur" > "$BL_SAVED_FILE"
+                        echo 0 > "$BL_NODE" 2>/dev/null
+                    fi
+                fi
+            else
+                # Screen is lit; wait for idle_sec without touch before blanking again
+                if timeout "$idle_sec" getevent -c 1 "$touch_dev" >/dev/null 2>&1; then
+                    # Still touching -> stay lit and reset timer
+                    :
+                else
+                    # Idle timeout reached -> blank again
+                    save_and_blank_backlight
+                    is_blank=1
+                fi
+            fi
+        done
+    ) </dev/null >/dev/null 2>&1 &
 }
 
 # Parse Follower Display (external) modes from SurfaceFlinger scheduler and pick matching hwcId
@@ -111,7 +215,7 @@ set_nav_threebutton() {
     cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1 || \
         cmd overlay enable com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
     settings put secure hide_navigationbar_enable 0 >/dev/null 2>&1
-    log "NAV -> switched to three-button bar (for 16:9 mirror bottom gesture compatibility)"
+    log "NAV -> switched to three-button bar"
     echo "OK: 宸插垏鎹负涓夐敭瀵艰埅"
 }
 
@@ -141,6 +245,16 @@ case "$1" in
         set_nav_gestural
         exit 0
         ;;
+    --blackscreen-start)
+        run_blackscreen_watcher "${2:-8}"
+        echo "OK: 榛戝睆鎶曞睆宸插紑鍚紙瑙︽帶鐐逛寒锛?{2:-8}绉掓棤鎿嶄綔鑷姩鎭睆锛?
+        exit 0
+        ;;
+    --blackscreen-stop)
+        stop_blackscreen
+        echo "OK: 宸叉仮澶嶅钩鏉垮唴灞忓父浜?
+        exit 0
+        ;;
     --daemon)
         ;;
     *)
@@ -156,6 +270,7 @@ read_hook_config() {
     CFG_MODE="mirror"
     CFG_HZ=0
     CFG_AUTO_NAV=1
+    CFG_BLACK_SEC=8
 
     prop="$(getprop debug.fhaz.ext_hook 2>/dev/null)"
     if [ "$prop" = "disabled" ] || [ "$prop" = "0" ] || [ "$prop" = "off" ]; then
@@ -178,13 +293,17 @@ read_hook_config() {
         grep -q 'name="enabled" value="true"' "$xml" && CFG_ENABLED=1
         grep -q 'name="dry_run" value="true"' "$xml" && CFG_DRYRUN=1
         grep -q 'name="auto_nav_fix" value="false"' "$xml" && CFG_AUTO_NAV=0
-        if grep -q 'name="mode">extended<' "$xml"; then
+        if grep -q 'name="mode">blackscreen<' "$xml"; then
+            CFG_MODE="blackscreen"
+        elif grep -q 'name="mode">extended<' "$xml"; then
             CFG_MODE="extended"
         else
             CFG_MODE="mirror"
         fi
         hz_val="$(sed -n 's/.*name="refresh_rate" value="\([0-9]*\)".*/\1/p' "$xml" | head -n 1)"
         [ -n "$hz_val" ] && CFG_HZ="$hz_val"
+        bs_val="$(sed -n 's/.*name="black_timeout" value="\([0-9]*\)".*/\1/p' "$xml" | head -n 1)"
+        [ -n "$bs_val" ] && CFG_BLACK_SEC="$bs_val"
     fi
 }
 
@@ -203,10 +322,11 @@ apply_16x9() {
     if [ "$RELOAD_LAUNCHER" = "1" ]; then
         am force-stop com.android.launcher >/dev/null 2>&1
     fi
-    log "EXT CONNECTED (mirror) -> applied wm size $TARGET_SIZE, density $TARGET_DENSITY"
+    log "EXT CONNECTED ($CFG_MODE) -> applied wm size $TARGET_SIZE, density $TARGET_DENSITY"
 }
 
 restore_native() {
+    stop_blackscreen
     if wm size 2>/dev/null | grep -q "Override size"; then
         wm size reset >/dev/null 2>&1
         wm density reset >/dev/null 2>&1
@@ -221,11 +341,16 @@ on_ext_connected() {
     read_hook_config
     if [ "$CFG_ENABLED" = "1" ] && [ "$CFG_DRYRUN" = "0" ] && [ "$CFG_MODE" = "extended" ]; then
         restore_native
-        log "EXT CONNECTED (extended) -> kept tablet native 7:5 & full-screen gestures"
+        log "EXT CONNECTED (extended) -> kept tablet native 7:5"
     else
         apply_16x9
         if [ "$CFG_AUTO_NAV" = "1" ]; then
             set_nav_threebutton >/dev/null 2>&1
+        fi
+        if [ "$CFG_ENABLED" = "1" ] && [ "$CFG_DRYRUN" = "0" ] && [ "$CFG_MODE" = "blackscreen" ]; then
+            run_blackscreen_watcher "$CFG_BLACK_SEC"
+        else
+            stop_blackscreen
         fi
     fi
     if [ "$CFG_ENABLED" = "1" ] && [ "$CFG_DRYRUN" = "0" ] && [ "$CFG_HZ" -gt 0 ] 2>/dev/null; then
@@ -246,7 +371,7 @@ if [ -f "$PID_FILE" ]; then
     fi
 fi
 echo "$$" > "$PID_FILE"
-trap 'rm -f "$PID_FILE"; exit 0' INT TERM EXIT
+trap 'stop_blackscreen; rm -f "$PID_FILE"; exit 0' INT TERM EXIT
 
 log "Daemon started (pid=$$, drm_node=$DRM_STATUS)"
 
@@ -255,6 +380,7 @@ if is_external_connected; then
     on_ext_connected
 else
     state="disconnected"
+    read_hook_config
     restore_native
 fi
 
@@ -271,6 +397,7 @@ while true; do
     else
         if [ "$state" != "disconnected" ]; then
             state="disconnected"
+            read_hook_config
             restore_native
         fi
     fi

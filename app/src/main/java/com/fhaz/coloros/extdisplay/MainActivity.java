@@ -48,6 +48,7 @@ public class MainActivity extends Activity {
     // State
     private String mSelectedMode = HookConfig.MODE_MIRROR;
     private int mSelectedHz = 144;
+    private int mBlackTimeoutSec = 8;
 
     // Views
     private TextView mHeroFpsView;
@@ -55,10 +56,13 @@ public class MainActivity extends Activity {
     private TextView mBadgeModule;
     private TextView mBadgeRoot;
     private TextView mModeMirrorCard;
-    private TextView mModeExtendedCard;
+    private TextView mModeBlackCard;
     private final int[] mHzValues = {0, 60, 120, 144, 999};
     private final String[] mHzLabels = {"自动", "60Hz", "120Hz", "144Hz", "最高"};
     private TextView[] mHzChips;
+    private final int[] mTimeoutValues = {5, 8, 15, 30};
+    private final String[] mTimeoutLabels = {"5秒", "8秒", "15秒", "30秒"};
+    private TextView[] mTimeoutChips;
     private Switch mSwitchEnabled;
     private Switch mSwitchAutoNav;
     private Switch mSwitchDryRun;
@@ -113,8 +117,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         initPalette();
         mPrefs = openPrefs();
-        mSelectedMode = mPrefs.getString("mode", HookConfig.MODE_MIRROR);
+        String saved = mPrefs.getString("mode", HookConfig.MODE_MIRROR);
+        mSelectedMode = HookConfig.MODE_BLACKSCREEN.equals(saved) ? HookConfig.MODE_BLACKSCREEN : HookConfig.MODE_MIRROR;
         mSelectedHz = mPrefs.getInt("refresh_rate", 144);
+        mBlackTimeoutSec = mPrefs.getInt("black_timeout", 8);
 
         Window win = getWindow();
         win.setStatusBarColor(cBg);
@@ -144,7 +150,7 @@ public class MainActivity extends Activity {
         title.setTextColor(cTextPrimary);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         TextView subtitle = new TextView(this);
-        subtitle.setText("OnePlus Pad 2 Pro · ColorOS 16 · v1.3.0 平板控制台");
+        subtitle.setText("OnePlus Pad 2 Pro · ColorOS 16 · v1.4.0 平板控制台");
         subtitle.setTextSize(13);
         subtitle.setTextColor(cTextSecondary);
         titleCol.addView(title);
@@ -163,14 +169,12 @@ public class MainActivity extends Activity {
         page.addView(header);
         addSpacer(page, 20);
 
-        // Build all 5 modular cards
         LinearLayout heroCard = buildHeroCard();
         LinearLayout gestureSafetyCard = buildGestureSafetyCard();
         LinearLayout hzCard = buildHzCard();
         LinearLayout modeCard = buildModeCard();
         LinearLayout diagCard = buildDiagCard();
 
-        // Responsive Tablet 2-Column vs Portrait 1-Column
         int screenWidthDp = getResources().getConfiguration().screenWidthDp;
         if (screenWidthDp >= 600) {
             LinearLayout columns = new LinearLayout(this);
@@ -260,27 +264,27 @@ public class MainActivity extends Activity {
         card.addView(t);
 
         TextView hint = new TextView(this);
-        hint.setText("镜像 16:9 覆盖时系统会折叠底部手势热区；开启自动联动可插线切三键、拔线恢复手势（独立扩展屏不受影响）");
+        hint.setText("16:9 投屏覆盖时系统会折叠底部手势热区；开启自动联动可插线切三键导航、拔线自动恢复全面屏手势");
         hint.setTextSize(12);
         hint.setTextColor(cTextSecondary);
         hint.setPadding(0, dp(4), 0, dp(10));
         card.addView(hint);
 
         mSwitchAutoNav = new Switch(this);
-        mSwitchAutoNav.setText("镜像模式自动切三键导航（防底部上滑失效）");
+        mSwitchAutoNav.setText("投屏时自动切三键导航（防底部上滑失效）");
         mSwitchAutoNav.setTextColor(cTextPrimary);
         mSwitchAutoNav.setTextSize(13);
         mSwitchAutoNav.setChecked(mPrefs.getBoolean("auto_nav_fix", true));
         mSwitchAutoNav.setPadding(0, dp(6), 0, dp(8));
-        mSwitchAutoNav.setOnCheckedChangeListener((b, c) -> saveConfig(false));
+        mSwitchAutoNav.setOnCheckedChangeListener((b, c) -> saveConfig(false, false));
         card.addView(mSwitchAutoNav);
 
         LinearLayout navBtns = new LinearLayout(this);
         navBtns.setOrientation(LinearLayout.HORIZONTAL);
         TextView btnThree = makeActionPill("立即切三键导航", cAccent, cAccentSoft);
-        btnThree.setOnClickListener(v -> runNavAction("--nav-threebutton"));
+        btnThree.setOnClickListener(v -> runScriptAction("--nav-threebutton"));
         TextView btnGest = makeActionPill("恢复全面屏手势", cTextPrimary, cSurfaceAlt);
-        btnGest.setOnClickListener(v -> runNavAction("--nav-gestural"));
+        btnGest.setOnClickListener(v -> runScriptAction("--nav-gestural"));
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lp2.leftMargin = dp(8);
@@ -295,7 +299,7 @@ public class MainActivity extends Activity {
         mSwitchEnabled.setTextSize(13);
         mSwitchEnabled.setChecked(mPrefs.getBoolean("enabled", true));
         mSwitchEnabled.setPadding(0, dp(6), 0, dp(6));
-        mSwitchEnabled.setOnCheckedChangeListener((b, c) -> saveConfig(false));
+        mSwitchEnabled.setOnCheckedChangeListener((b, c) -> saveConfig(false, true));
         card.addView(mSwitchEnabled);
 
         mSwitchDryRun = new Switch(this);
@@ -304,7 +308,7 @@ public class MainActivity extends Activity {
         mSwitchDryRun.setTextSize(12);
         mSwitchDryRun.setChecked(mPrefs.getBoolean("dry_run", false));
         mSwitchDryRun.setPadding(0, dp(4), 0, dp(2));
-        mSwitchDryRun.setOnCheckedChangeListener((b, c) -> saveConfig(false));
+        mSwitchDryRun.setOnCheckedChangeListener((b, c) -> saveConfig(false, false));
         card.addView(mSwitchDryRun);
         return card;
     }
@@ -339,7 +343,7 @@ public class MainActivity extends Activity {
             chip.setOnClickListener(v -> {
                 mSelectedHz = hzVal;
                 updateHzChipStyles();
-                saveConfig(true);
+                saveConfig(true, false);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
             if (i > 0) lp.leftMargin = dp(8);
@@ -354,14 +358,14 @@ public class MainActivity extends Activity {
     private LinearLayout buildModeCard() {
         LinearLayout modeCard = makeCard();
         TextView modeTitle = new TextView(this);
-        modeTitle.setText("外接屏输出模式");
+        modeTitle.setText("平板内屏投屏模式（实时生效，无需重插）");
         modeTitle.setTextSize(15);
         modeTitle.setTypeface(Typeface.DEFAULT_BOLD);
         modeTitle.setTextColor(cTextPrimary);
         modeCard.addView(modeTitle);
 
         TextView modeDesc = new TextView(this);
-        modeDesc.setText("切换输出模式后，重新插拔一次扩展坞/线材生效");
+        modeDesc.setText("黑屏投屏仅关闭平板背光（外接 2K 144Hz 正常输出），轻触平板屏幕即瞬间点亮");
         modeDesc.setTextSize(12);
         modeDesc.setTextColor(cTextSecondary);
         modeDesc.setPadding(0, dp(3), 0, dp(14));
@@ -371,34 +375,66 @@ public class MainActivity extends Activity {
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
 
         mModeMirrorCard = new TextView(this);
-        mModeMirrorCard.setText("镜像模式（Mirror）\n同步平板画面 + 16:9 无黑边自适应");
+        mModeMirrorCard.setText("亮屏镜像模式\n双屏同步常亮 + 16:9 无黑边");
         mModeMirrorCard.setTextSize(13);
         mModeMirrorCard.setLineSpacing(dp(4), 1f);
         mModeMirrorCard.setPadding(dp(16), dp(16), dp(16), dp(16));
         mModeMirrorCard.setOnClickListener(v -> {
             mSelectedMode = HookConfig.MODE_MIRROR;
             updateModeCardStyles();
-            saveConfig(false);
+            saveConfig(false, true);
         });
 
-        mModeExtendedCard = new TextView(this);
-        mModeExtendedCard.setText("独立扩展屏（Extended）\n外接原生 2K 桌面 · 平板保持 7:5 与完整手势");
-        mModeExtendedCard.setTextSize(13);
-        mModeExtendedCard.setLineSpacing(dp(4), 1f);
-        mModeExtendedCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-        mModeExtendedCard.setOnClickListener(v -> {
-            mSelectedMode = HookConfig.MODE_EXTENDED;
+        mModeBlackCard = new TextView(this);
+        mModeBlackCard.setText("黑屏投屏模式（触控点亮）\n熄灭内屏省电 · 摸屏即亮 · 拔线还原");
+        mModeBlackCard.setTextSize(13);
+        mModeBlackCard.setLineSpacing(dp(4), 1f);
+        mModeBlackCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        mModeBlackCard.setOnClickListener(v -> {
+            mSelectedMode = HookConfig.MODE_BLACKSCREEN;
             updateModeCardStyles();
-            saveConfig(false);
+            saveConfig(false, true);
         });
 
         LinearLayout.LayoutParams mLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         LinearLayout.LayoutParams mLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         mLp2.leftMargin = dp(12);
         modeRow.addView(mModeMirrorCard, mLp1);
-        modeRow.addView(mModeExtendedCard, mLp2);
+        modeRow.addView(mModeBlackCard, mLp2);
         modeCard.addView(modeRow);
         updateModeCardStyles();
+
+        addSpacer(modeCard, 14);
+        TextView toLabel = new TextView(this);
+        toLabel.setText("黑屏模式下：点亮后无触控自动重新熄屏时间");
+        toLabel.setTextSize(12);
+        toLabel.setTextColor(cTextSecondary);
+        toLabel.setPadding(0, 0, 0, dp(8));
+        modeCard.addView(toLabel);
+
+        LinearLayout toRow = new LinearLayout(this);
+        toRow.setOrientation(LinearLayout.HORIZONTAL);
+        mTimeoutChips = new TextView[mTimeoutValues.length];
+        for (int i = 0; i < mTimeoutValues.length; i++) {
+            final int sec = mTimeoutValues[i];
+            TextView chip = new TextView(this);
+            chip.setText(mTimeoutLabels[i]);
+            chip.setTextSize(12);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(6), dp(9), dp(6), dp(9));
+            chip.setOnClickListener(v -> {
+                mBlackTimeoutSec = sec;
+                updateTimeoutChipStyles();
+                saveConfig(false, HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode));
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            toRow.addView(chip, lp);
+            mTimeoutChips[i] = chip;
+        }
+        modeCard.addView(toRow);
+        updateTimeoutChipStyles();
         return modeCard;
     }
 
@@ -422,9 +458,9 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private void runNavAction(String flag) {
+    private void runScriptAction(String args) {
         new Thread(() -> {
-            String out = runSu(DAEMON_SCRIPT + " " + flag);
+            String out = runSu(DAEMON_SCRIPT + " " + args);
             runOnUiThread(() -> Toast.makeText(this,
                     out.isEmpty() ? "请先在 KernelSU 管理器授予本应用 Root 权限" : out,
                     Toast.LENGTH_SHORT).show());
@@ -439,18 +475,26 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void updateModeCardStyles() {
-        boolean isExt = HookConfig.MODE_EXTENDED.equals(mSelectedMode);
-        mModeMirrorCard.setTextColor(!isExt ? cAccent : cTextPrimary);
-        mModeMirrorCard.setTypeface(!isExt ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        mModeMirrorCard.setBackground(roundedBox(!isExt ? cAccentSoft : cSurfaceAlt, !isExt ? cAccent : cCardBorder, dp(14)));
-
-        mModeExtendedCard.setTextColor(isExt ? cAccent : cTextPrimary);
-        mModeExtendedCard.setTypeface(isExt ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        mModeExtendedCard.setBackground(roundedBox(isExt ? cAccentSoft : cSurfaceAlt, isExt ? cAccent : cCardBorder, dp(14)));
+    private void updateTimeoutChipStyles() {
+        for (int i = 0; i < mTimeoutValues.length; i++) {
+            boolean active = (mTimeoutValues[i] == mBlackTimeoutSec);
+            mTimeoutChips[i].setTextColor(active ? cAccent : cTextSecondary);
+            mTimeoutChips[i].setBackground(roundedBox(active ? cAccentSoft : cSurfaceAlt, active ? cAccent : cCardBorder, dp(10)));
+        }
     }
 
-    private void saveConfig(boolean applyHwcNow) {
+    private void updateModeCardStyles() {
+        boolean isBlack = HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode);
+        mModeMirrorCard.setTextColor(!isBlack ? cAccent : cTextPrimary);
+        mModeMirrorCard.setTypeface(!isBlack ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        mModeMirrorCard.setBackground(roundedBox(!isBlack ? cAccentSoft : cSurfaceAlt, !isBlack ? cAccent : cCardBorder, dp(14)));
+
+        mModeBlackCard.setTextColor(isBlack ? cAccent : cTextPrimary);
+        mModeBlackCard.setTypeface(isBlack ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        mModeBlackCard.setBackground(roundedBox(isBlack ? cAccentSoft : cSurfaceAlt, isBlack ? cAccent : cCardBorder, dp(14)));
+    }
+
+    private void saveConfig(boolean applyHwcNow, boolean applyBlackscreenNow) {
         boolean enabled = mSwitchEnabled.isChecked();
         boolean dryRun = mSwitchDryRun.isChecked();
         boolean autoNav = mSwitchAutoNav.isChecked();
@@ -461,31 +505,36 @@ public class MainActivity extends Activity {
                 .putBoolean("auto_nav_fix", autoNav)
                 .putString("mode", mSelectedMode)
                 .putInt("refresh_rate", mSelectedHz)
+                .putInt("black_timeout", mBlackTimeoutSec)
                 .apply();
 
         new Thread(() -> {
             runSu("setprop debug.fhaz.ext_hook ''");
+            String msg = null;
             if (applyHwcNow && enabled && !dryRun && mSelectedHz > 0) {
                 String out = runSu(DAEMON_SCRIPT + " --apply-hz " + mSelectedHz);
-                runOnUiThread(() -> {
-                    if (out.startsWith("OK:")) {
-                        String hzLbl = mSelectedHz >= 900 ? "最高刷新率" : (mSelectedHz + " Hz");
-                        Toast.makeText(this, "硬件已切换至 " + hzLbl, Toast.LENGTH_SHORT).show();
-                    } else if (out.isEmpty()) {
-                        Toast.makeText(this, "已保存；请在 KernelSU 授权本应用 Root 以实时切档", Toast.LENGTH_SHORT).show();
-                    } else {
-                        Toast.makeText(this, out, Toast.LENGTH_SHORT).show();
-                    }
-                    refreshDisplayStatus();
-                });
-            } else {
-                runOnUiThread(() -> {
-                    String hzLbl = mSelectedHz == 0 ? "自动" : (mSelectedHz >= 900 ? "最高" : mSelectedHz + "Hz");
-                    Toast.makeText(this, "已保存：" + (HookConfig.MODE_EXTENDED.equals(mSelectedMode) ? "独立扩展屏" : "镜像模式")
-                            + " / " + hzLbl, Toast.LENGTH_SHORT).show();
-                    refreshDisplayStatus();
-                });
+                if (out.startsWith("OK:")) {
+                    msg = "硬件已切换至 " + (mSelectedHz >= 900 ? "最高刷新率" : (mSelectedHz + " Hz"));
+                } else {
+                    msg = out.isEmpty() ? "已保存；请在 KernelSU 授权本应用 Root 以实时切档" : out;
+                }
             }
+            if (applyBlackscreenNow) {
+                if (enabled && !dryRun && HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode)) {
+                    String out = runSu(DAEMON_SCRIPT + " --blackscreen-start " + mBlackTimeoutSec);
+                    msg = out.isEmpty() ? "已保存；请在 KernelSU 授权 Root 以启用黑屏投屏" : out;
+                } else {
+                    String out = runSu(DAEMON_SCRIPT + " --blackscreen-stop");
+                    if (!out.isEmpty()) msg = out;
+                }
+            }
+            final String finalMsg = msg != null ? msg
+                    : ("已保存：" + (HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode) ? "黑屏投屏" : "亮屏镜像")
+                    + " / " + (mSelectedHz == 0 ? "自动" : (mSelectedHz >= 900 ? "最高" : mSelectedHz + "Hz")));
+            runOnUiThread(() -> {
+                Toast.makeText(this, finalMsg, Toast.LENGTH_SHORT).show();
+                refreshDisplayStatus();
+            });
         }).start();
     }
 

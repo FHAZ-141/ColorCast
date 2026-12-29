@@ -20,6 +20,7 @@ public final class HookConfig {
     public static final String PROP_OVERRIDE = "debug.fhaz.ext_hook";
 
     public static final String MODE_MIRROR = "mirror";
+    public static final String MODE_BLACKSCREEN = "blackscreen";
     public static final String MODE_EXTENDED = "extended";
 
     public final boolean enabled;
