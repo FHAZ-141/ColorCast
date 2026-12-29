@@ -21,6 +21,7 @@ PID_FILE="/dev/.ext_display_16x9.pid"
 BL_PID_FILE="/dev/.ext_blackscreen.pid"
 BL_SAVED_FILE="/dev/.ext_saved_bl"
 BL_NODE="/sys/class/backlight/panel0-backlight/brightness"
+GRAB_BIN="/data/adb/service.d/touch_wake_grab"
 LOG_FILE="/data/local/tmp/ext_display_16x9.log"
 QTI_SVC="vendor.qti.hardware.display.config.IDisplayConfig/default"
 
@@ -88,7 +89,15 @@ run_blackscreen_watcher() {
 
     stop_blackscreen
     touch_dev="$(find_touch_device)"
-    log "BLACKSCREEN -> watcher starting (idle=${idle_sec}s, touch=$touch_dev)"
+
+    if [ -x "$GRAB_BIN" ]; then
+        log "BLACKSCREEN -> EVIOCGRAB helper starting (idle=${idle_sec}s, touch=$touch_dev)"
+        "$GRAB_BIN" "$touch_dev" "$BL_NODE" "$BL_SAVED_FILE" "$idle_sec" </dev/null >/dev/null 2>&1 &
+        echo "$!" > "$BL_PID_FILE"
+        return 0
+    fi
+
+    log "BLACKSCREEN -> shell watcher starting (idle=${idle_sec}s, touch=$touch_dev)"
 
     (
         echo "$$" > "$BL_PID_FILE"
@@ -216,7 +225,7 @@ set_nav_threebutton() {
         cmd overlay enable com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
     settings put secure hide_navigationbar_enable 0 >/dev/null 2>&1
     log "NAV -> switched to three-button bar"
-    echo "OK: 宸插垏鎹负涓夐敭瀵艰埅"
+    echo "OK: 瀹告彃鍨忛幑顫礋娑撳鏁€佃壈鍩?
 }
 
 set_nav_gestural() {
@@ -224,7 +233,7 @@ set_nav_gestural() {
         cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
     settings put secure hide_navigationbar_enable 1 >/dev/null 2>&1
     log "NAV -> restored full-screen gestural navigation"
-    echo "OK: 宸叉仮澶嶅叏闈㈠睆鎵嬪娍"
+    echo "OK: 瀹稿弶浠径宥呭弿闂堛垹鐫嗛幍瀣◢"
 }
 
 # Handle one-shot CLI invocations before daemonizing
@@ -247,12 +256,12 @@ case "$1" in
         ;;
     --blackscreen-start)
         run_blackscreen_watcher "${2:-8}"
-        echo "OK: 榛戝睆鎶曞睆宸插紑鍚紙瑙︽帶鐐逛寒锛?{2:-8}绉掓棤鎿嶄綔鑷姩鎭睆锛?
+        echo "OK: 姒涙垵鐫嗛幎鏇炵潌瀹告彃绱戦崥顖ょ礄鐟欙附甯堕悙閫涘瘨閿?{2:-8}缁夋帗妫ら幙宥勭稊閼奉亜濮╅幁顖氱潌閿?
         exit 0
         ;;
     --blackscreen-stop)
         stop_blackscreen
-        echo "OK: 宸叉仮澶嶅钩鏉垮唴灞忓父浜?
+        echo "OK: 瀹稿弶浠径宥呴挬閺夊灝鍞寸仦蹇撶埗娴?
         exit 0
         ;;
     --daemon)
