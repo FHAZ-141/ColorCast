@@ -12,7 +12,8 @@
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_bl_node = NULL;
 static const char *g_saved_file = NULL;
-static int g_saved_bl = 400;
+static int g_max_bl = 0;
+static int g_saved_bl = 0;
 
 static void on_signal(int sig) {
     (void)sig;
@@ -53,16 +54,45 @@ static void write_bl(int val) {
     close(fd);
 }
 
+static int read_max_bl(const char *bl_node) {
+    if (!bl_node) return 0;
+    const char *slash = strrchr(bl_node, '/');
+    if (!slash) return 0;
+    size_t dir_len = (size_t)(slash - bl_node);
+    char max_path[256];
+    if (dir_len + sizeof("/max_brightness") >= sizeof(max_path)) return 0;
+    memcpy(max_path, bl_node, dir_len);
+    memcpy(max_path + dir_len, "/max_brightness", sizeof("/max_brightness"));
+    int v = read_int_file(max_path);
+    return v > 0 ? v : 0;
+}
+
+static int fallback_bl(void) {
+    if (g_max_bl > 0) {
+        int v = (g_max_bl * 35) / 100;
+        if (v < 1) v = 1;
+        if (v > g_max_bl) v = g_max_bl;
+        return v;
+    }
+    return 128;
+}
+
+static int clamp_bl(int val) {
+    if (val <= 0) return fallback_bl();
+    if (g_max_bl > 0 && val > g_max_bl) return g_max_bl;
+    return val;
+}
+
 static void save_and_blank(void) {
     int cur = read_int_file(g_bl_node);
     if (cur > 0) {
-        g_saved_bl = cur;
+        g_saved_bl = clamp_bl(cur);
         if (g_saved_file) write_int_file(g_saved_file, g_saved_bl);
     } else if (g_saved_file) {
         int f = read_int_file(g_saved_file);
-        if (f > 0) g_saved_bl = f;
+        if (f > 0) g_saved_bl = clamp_bl(f);
     }
-    if (g_saved_bl <= 0) g_saved_bl = 400;
+    g_saved_bl = clamp_bl(g_saved_bl);
     write_bl(0);
 }
 
@@ -71,7 +101,7 @@ static void restore_bl(void) {
         int f = read_int_file(g_saved_file);
         if (f > 0) g_saved_bl = f;
     }
-    if (g_saved_bl <= 0) g_saved_bl = 400;
+    g_saved_bl = clamp_bl(g_saved_bl);
     write_bl(g_saved_bl);
 }
 
@@ -88,6 +118,8 @@ int main(int argc, char **argv) {
     const char *touch_dev = argv[1];
     g_bl_node = argv[2];
     g_saved_file = argv[3];
+    g_max_bl = read_max_bl(g_bl_node);
+    g_saved_bl = fallback_bl();
     int idle_sec = atoi(argv[4]);
     if (idle_sec < 3) idle_sec = 3;
 

@@ -17,16 +17,22 @@
    - **重要避坑点**：在 `DisplayManagerFlags.java:442-447` 中，`isUserPreferredModeVoteEnabled()` 直接 `return isExternalDisplayLimitModeEnabled();`！因此 **不能** 直接 Hook `DisplayManagerFlags.isExternalDisplayLimitModeEnabled()` 返回 `false`，否则会连带关闭用户首选模式投票。
    - 正确隔离点在 `DisplayModeDirector$DisplayObserver.isExternalDisplayLimitModeEnabled()`（`DisplayModeDirector.java:1116`）与 `isRefreshRateSynchronizationEnabled()`（`DisplayModeDirector.java:1120`）：前者控制优先级 13 的外接屏分辨率/刷新率上限票，后者若为 `true` 会全局锁 59–61Hz 并禁用外接屏用户刷新率投票（`DisplayModeDirector.java:1243`）。
 
-### 2. 精准 Hook 点清单（A 组）
+### 2. 精准 Hook 点清单（A 组，与 `ExtDisplayHook.java` 一一对应）
 | 编号 | 类名 | 方法签名 | Hook 行为（仅外接物理屏 `!mStaticDisplayInfo.isInternal`） |
 |---|---|---|---|
-| **A1** | `com.android.server.display.LocalDisplayAdapter$LocalDisplayDevice` | `updateDisplayPropertiesLocked(...)`（after）或 `getDisplayDeviceInfoLocked()`（after） | 当配置指定刷新率（如 `120` / `144` / `60`）且为外接屏时，在 `mSupportedModes` 中匹配最大分辨率下最接近目标刷新率的 `DisplayModeRecord`，将其 `modeId` 写入 `mDefaultModeId` 与 `mInfo.defaultModeId`（同步刷新 `mUserPreferredModeId` / `mInfo.userPreferredModeId`）。 |
-| **A2** | `com.android.server.display.mode.DisplayModeDirector$DisplayObserver` | `isExternalDisplayLimitModeEnabled()` | 强制返回 `false`，解除外接屏优先级 13 的峰值分辨率/刷新率硬上限，同时保留 `DisplayManagerFlags.isUserPreferredModeVoteEnabled()` 为 `true`。 |
-| **A3** | `com.android.server.display.mode.DisplayModeDirector$DisplayObserver` | `isRefreshRateSynchronizationEnabled()` | 强制返回 `false`，杜绝外接屏接入时触发 59–61Hz 全局同步锁帧。 |
+| **A1** | `com.android.server.display.LocalDisplayAdapter$LocalDisplayDevice` | `getPreferredModeId()` | 在 `mSupportedModes` 中匹配最大分辨率下最接近目标刷新率的 `modeId`，写回 `mDefaultModeId` / `mUserPreferredModeId` 并作为返回值。 |
+| **A2** | `com.android.server.display.LocalDisplayAdapter$LocalDisplayDevice` | `getDisplayDeviceInfoLocked()` | 同步将目标 `modeId` 写入 `DisplayDeviceInfo.defaultModeId` / `userPreferredModeId`，并按配置维护 `FLAG_OWN_CONTENT_ONLY` 标志位。 |
+| **A3** | `com.android.server.display.mode.DisplayModeDirector$DisplayObserver` | `isExternalDisplayLimitModeEnabled()` | 强制返回 `false`，解除外接屏优先级 13 的峰值分辨率/刷新率硬上限，同时保留 `DisplayManagerFlags.isUserPreferredModeVoteEnabled()` 为 `true`。 |
+| **A4** | `com.android.server.display.mode.DisplayModeDirector$DisplayObserver` | `isRefreshRateSynchronizationEnabled()` | 强制返回 `false`，杜绝外接屏接入时触发 59–61Hz 全局同步锁帧。 |
+| **A5** | `com.android.server.display.LocalDisplayAdapter$LocalDisplayDevice` | `setDesiredDisplayModeSpecsAsync(IBinder, SurfaceControl.DesiredDisplayModeSpecs)` | 将 `primaryRanges` / `appRequestRanges` 的 `physical` 与 `render` 锁定到目标刷新率区间并置 `allowGroupSwitching=true`。 |
+
+> **实测补充（高通硬件切档）**：尽管 A1–A5 已将目标刷新率完整下发至 SurfaceFlinger，原生 `/system/bin/surfaceflinger` 仍将外接屏视为 `Follower Display` 而不主动派发 `DisplayModeController::setDesiredMode`。因此实际硬件帧率切换由守护脚本直接调用高通 `vendor.qti.hardware.display.config.IDisplayConfig/default`（AIDL V14 `tx 6 setActiveConfig(DisplayType.EXTERNAL=2, hwcId)`）完成。
 
 ---
 
-## 二、定位点 B：镜像模式 vs 独立 16:9 扩展屏 / 桌面模式切换
+## 二、定位点 B：镜像模式 vs 独立扩展屏（底层实验能力）
+
+> **说明**：ColorCast 主界面默认聚焦高频实用的「亮屏镜像」与「黑屏投屏（防误触唤醒）」；以下 B1–B3 独立扩展屏能力仍完整保留在底层，可通过 `su -c "setprop debug.fhaz.ext_hook extended:144"` 按需启用测试。
 
 ### 1. 根因代码链（已源码核实）
 1. **`LocalDisplayAdapter$LocalDisplayDevice.getDisplayDeviceInfoLocked()`**（`LocalDisplayAdapter.java:646-649, 1261-1264`）：

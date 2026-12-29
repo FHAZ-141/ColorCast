@@ -11,13 +11,14 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * ColorOS 16 / Android 16 External Display Controller.
- * Scope: android (system_server) ONLY.
+ * Scope: system (system_server) ONLY.
  *
- * Verified 0-arg Hook points (Step 2 decompilation of services.jar):
+ * Verified Hook points (aligned with docs/step2-hook-spec.md):
  *  A1. LocalDisplayAdapter$LocalDisplayDevice#getPreferredModeId()
  *  A2. LocalDisplayAdapter$LocalDisplayDevice#getDisplayDeviceInfoLocked()
  *  A3. DisplayModeDirector$DisplayObserver#isExternalDisplayLimitModeEnabled()
  *  A4. DisplayModeDirector$DisplayObserver#isRefreshRateSynchronizationEnabled()
+ *  A5. LocalDisplayAdapter$LocalDisplayDevice#setDesiredDisplayModeSpecsAsync(IBinder, DesiredDisplayModeSpecs)
  *  B1. LocalDisplayAdapter$LocalDisplayDevice#shouldOwnContentOnly()
  *  B2. DisplayContent#isSystemDecorationsSupported()
  *  B3. DesktopModeHelper#shouldEnforceDeviceRestrictions()

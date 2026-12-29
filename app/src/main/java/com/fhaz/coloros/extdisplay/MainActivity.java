@@ -181,6 +181,7 @@ public class MainActivity extends Activity {
         mDisplayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         mPrefs = openPrefs();
         String saved = mPrefs.getString("mode", HookConfig.MODE_MIRROR);
+        // UI intentionally focuses on mirror / blackscreen; MODE_EXTENDED remains a CLI-only experimental capability.
         mSelectedMode = HookConfig.MODE_BLACKSCREEN.equals(saved) ? HookConfig.MODE_BLACKSCREEN : HookConfig.MODE_MIRROR;
         mSelectedHz = mPrefs.getInt("refresh_rate", 999);
         mBlackTimeoutSec = mPrefs.getInt("black_timeout", 8);

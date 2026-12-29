@@ -73,6 +73,19 @@ find_touch_device() {
     echo "/dev/input/event4"
 }
 
+get_fallback_backlight() {
+    max_node="${BL_NODE%/*}/max_brightness"
+    max_bl=""
+    [ -r "$max_node" ] && IFS= read -r max_bl < "$max_node" 2>/dev/null
+    if [ -n "$max_bl" ] && [ "$max_bl" -gt 0 ] 2>/dev/null; then
+        fb=$(( max_bl * 35 / 100 ))
+        [ "$fb" -lt 1 ] && fb=1
+        echo "$fb"
+    else
+        echo "128"
+    fi
+}
+
 restore_backlight() {
     [ -w "$BL_NODE" ] || return 0
     saved=""
@@ -80,7 +93,13 @@ restore_backlight() {
     cur=""
     IFS= read -r cur < "$BL_NODE" 2>/dev/null
     if [ -z "$saved" ] || [ "$saved" -le 0 ] 2>/dev/null; then
-        saved=400
+        saved="$(get_fallback_backlight)"
+    fi
+    max_node="${BL_NODE%/*}/max_brightness"
+    max_bl=""
+    [ -r "$max_node" ] && IFS= read -r max_bl < "$max_node" 2>/dev/null
+    if [ -n "$max_bl" ] && [ "$max_bl" -gt 0 ] 2>/dev/null && [ "$saved" -gt "$max_bl" ] 2>/dev/null; then
+        saved="$max_bl"
     fi
     if [ "$cur" = "0" ] || [ -z "$cur" ]; then
         echo "$saved" > "$BL_NODE" 2>/dev/null
