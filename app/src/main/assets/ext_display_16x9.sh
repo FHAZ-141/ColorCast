@@ -10,7 +10,11 @@ PID_FILE="/dev/.ext_display_16x9.pid"
 BL_PID_FILE="/dev/.ext_blackscreen.pid"
 BL_SAVED_FILE="/dev/.ext_saved_bl"
 GRAB_BIN="/data/adb/service.d/touch_wake_grab"
-LOG_FILE="/data/local/tmp/ext_display_16x9.log"
+if [ "$(id -u 2>/dev/null)" = "0" ]; then
+    LOG_FILE="/data/local/tmp/ext_display_16x9.log"
+else
+    LOG_FILE="/data/local/tmp/colorcast_shizuku.log"
+fi
 QTI_SVC="vendor.qti.hardware.display.config.IDisplayConfig/default"
 
 find_drm_status_node() {
@@ -45,9 +49,9 @@ DRM_STATUS="$(find_drm_status_node)"
 BL_NODE="$(find_backlight_node)"
 
 log() {
-    printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
+    printf '%s %s\n' "$(date '+%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE" 2>/dev/null
     if [ -f "$LOG_FILE" ] && [ "$(wc -l < "$LOG_FILE" 2>/dev/null)" -gt 200 ]; then
-        tail -n 100 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv "${LOG_FILE}.tmp" "$LOG_FILE"
+        tail -n 100 "$LOG_FILE" > "${LOG_FILE}.tmp" 2>/dev/null && mv "${LOG_FILE}.tmp" "$LOG_FILE" 2>/dev/null
     fi
 }
 
@@ -246,11 +250,17 @@ apply_hwc_hz() {
         echo "ERR: no matching hwcId for target=${req_hz}Hz"
         return 1
     fi
-    service call "$QTI_SVC" 6 i32 2 i32 "$hwc_id" >/dev/null 2>&1
+    sc_out="$(service call "$QTI_SVC" 6 i32 2 i32 "$hwc_id" 2>&1)"
     rc=$?
-    log "HWC Hz applied: target=${req_hz} -> setActiveConfig(2, hwcId=$hwc_id) rc=$rc"
-    echo "OK: hwcId=$hwc_id (target=${req_hz}Hz)"
-    return $rc
+    if [ "$rc" = "0" ] && echo "$sc_out" | grep -q "00000000"; then
+        log "HWC Hz applied: target=${req_hz} -> setActiveConfig(2, hwcId=$hwc_id) ok"
+        echo "OK: hwcId=$hwc_id (target=${req_hz}Hz)"
+        return 0
+    else
+        log "HWC Hz failed: target=${req_hz} hwcId=$hwc_id rc=$rc out=$sc_out"
+        echo "ERR: 高通 HWC 硬件切档失败（当前设备或 HAL 可能不支持 IDisplayConfig V14）"
+        return 1
+    fi
 }
 
 print_hwc_status() {
@@ -589,6 +599,13 @@ read_hook_config() {
     fi
 
     xml="$(ls /data/misc/*/prefs/com.fhaz.coloros.extdisplay/ext_hook.xml 2>/dev/null | head -n 1)"
+    if [ -z "$xml" ] || [ ! -r "$xml" ]; then
+        if [ -r "/data/user/0/com.fhaz.coloros.extdisplay/shared_prefs/ext_hook.xml" ]; then
+            xml="/data/user/0/com.fhaz.coloros.extdisplay/shared_prefs/ext_hook.xml"
+        elif [ -r "/data/data/com.fhaz.coloros.extdisplay/shared_prefs/ext_hook.xml" ]; then
+            xml="/data/data/com.fhaz.coloros.extdisplay/shared_prefs/ext_hook.xml"
+        fi
+    fi
     if [ -n "$xml" ] && [ -r "$xml" ]; then
         grep -q 'name="enabled" value="true"' "$xml" && CFG_ENABLED=1
         grep -q 'name="dry_run" value="true"' "$xml" && CFG_DRYRUN=1

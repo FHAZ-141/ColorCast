@@ -904,8 +904,11 @@ public class MainActivity extends Activity {
                 File tmpSh = copyAssetToCache("ext_display_16x9.sh");
                 File tmpBin = copyAssetToCache("touch_wake_grab");
                 String cmd = "mkdir -p " + DAEMON_DIR
-                        + " && cp '" + tmpSh.getAbsolutePath() + "' " + DAEMON_SCRIPT
-                        + " && cp '" + tmpBin.getAbsolutePath() + "' " + GRAB_BIN
+                        + " && pkill -f touch_wake_grab 2>/dev/null; rm -f " + GRAB_BIN
+                        + " && cp '" + tmpSh.getAbsolutePath() + "' " + DAEMON_SCRIPT + ".tmp"
+                        + " && mv -f " + DAEMON_SCRIPT + ".tmp " + DAEMON_SCRIPT
+                        + " && cp '" + tmpBin.getAbsolutePath() + "' " + GRAB_BIN + ".tmp"
+                        + " && mv -f " + GRAB_BIN + ".tmp " + GRAB_BIN
                         + " && chmod 755 " + DAEMON_SCRIPT + " " + GRAB_BIN
                         + " && sh -n " + DAEMON_SCRIPT
                         + " && if [ -f /dev/.ext_display_16x9.pid ]; then kill -9 $(cat /dev/.ext_display_16x9.pid 2>/dev/null) 2>/dev/null; rm -f /dev/.ext_display_16x9.pid; fi"

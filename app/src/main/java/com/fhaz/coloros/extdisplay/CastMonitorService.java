@@ -86,6 +86,15 @@ public class CastMonitorService extends Service {
         return null;
     }
 
+    @SuppressWarnings("deprecation")
+    private SharedPreferences openPrefs() {
+        try {
+            return getSharedPreferences(HookConfig.PREF_NAME, Context.MODE_WORLD_READABLE);
+        } catch (SecurityException e) {
+            return getSharedPreferences(HookConfig.PREF_NAME, Context.MODE_PRIVATE);
+        }
+    }
+
     private boolean hasActiveExternalDisplay() {
         if (mDisplayManager == null) return false;
         for (Display d : mDisplayManager.getDisplays()) {
@@ -101,7 +110,7 @@ public class CastMonitorService extends Service {
         if (nowCasting == mWasCasting) return;
         mWasCasting = nowCasting;
 
-        SharedPreferences prefs = getSharedPreferences(HookConfig.PREF_NAME, Context.MODE_PRIVATE);
+        SharedPreferences prefs = openPrefs();
         if (!prefs.getBoolean("enabled", true)) return;
 
         final String ratio = prefs.getString("aspect_ratio", "16:9");
