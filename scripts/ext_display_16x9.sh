@@ -2,15 +2,6 @@
 # OnePlus Pad 2 Pro (OPD2413 / ColorOS 16) External Display Controller Daemon
 # Location: /data/adb/service.d/ext_display_16x9.sh (chmod 755, LF line endings)
 # Safety: Pure userspace runtime control; never touches boot_a/init_boot_a/system/vendor.
-#
-# Modes:
-#   --apply-hz <hz|max>          : Immediately switch external display HWC config via QTI IDisplayConfig
-#   --status                     : Print external display Qualcomm Composer3 hardware FPS & active config
-#   --nav-threebutton            : Switch to 3-button navigation bar
-#   --nav-gestural               : Restore full-screen gestural navigation
-#   --blackscreen-start [sec]    : Start touch-wake black-screen watcher (turns off tablet backlight, wakes on touch)
-#   --blackscreen-stop           : Stop black-screen watcher and immediately restore tablet backlight
-#   --daemon                     : Background hotplug monitor
 
 TARGET_SIZE="1908x3392"
 TARGET_DENSITY="400"
@@ -69,15 +60,19 @@ save_and_blank_backlight() {
 }
 
 stop_blackscreen() {
+    # Kill any running EVIOCGRAB helper or legacy shell watcher (except current PID)
     if [ -f "$BL_PID_FILE" ]; then
         bpid="$(cat "$BL_PID_FILE" 2>/dev/null)"
-        if [ -n "$bpid" ] && [ -d "/proc/$bpid" ]; then
+        if [ -n "$bpid" ] && [ "$bpid" != "$$" ] && [ -d "/proc/$bpid" ]; then
             kill "$bpid" 2>/dev/null
-            # Also clean up any child getevent waiting on touchpanel
             pkill -P "$bpid" 2>/dev/null
         fi
         rm -f "$BL_PID_FILE"
     fi
+    pkill -f "touch_wake_grab" 2>/dev/null
+    for p in $(pgrep -f "ext_display_16x9.sh --blackscreen-start" 2>/dev/null); do
+        [ "$p" != "$$" ] && kill "$p" 2>/dev/null
+    done
     restore_backlight
     log "BLACKSCREEN -> stopped & restored tablet backlight"
 }
@@ -97,24 +92,17 @@ run_blackscreen_watcher() {
         return 0
     fi
 
-    log "BLACKSCREEN -> shell watcher starting (idle=${idle_sec}s, touch=$touch_dev)"
-
+    log "BLACKSCREEN -> fallback shell watcher starting (idle=${idle_sec}s, touch=$touch_dev)"
     (
-        echo "$$" > "$BL_PID_FILE"
         trap 'restore_backlight; rm -f "$BL_PID_FILE"; exit 0' INT TERM EXIT
-
-        # Immediately blank the tablet backlight
         save_and_blank_backlight
         is_blank=1
-
         while true; do
             if [ "$is_blank" = "1" ]; then
-                # Wait up to 2s for any touch on tablet screen; 0% CPU kernel poll
                 if timeout 2 getevent -c 1 "$touch_dev" >/dev/null 2>&1; then
                     restore_backlight
                     is_blank=0
                 else
-                    # Re-assert 0 in case auto-brightness nudged backlight
                     cur=""
                     IFS= read -r cur < "$BL_NODE" 2>/dev/null
                     if [ -n "$cur" ] && [ "$cur" != "0" ]; then
@@ -123,21 +111,18 @@ run_blackscreen_watcher() {
                     fi
                 fi
             else
-                # Screen is lit; wait for idle_sec without touch before blanking again
                 if timeout "$idle_sec" getevent -c 1 "$touch_dev" >/dev/null 2>&1; then
-                    # Still touching -> stay lit and reset timer
                     :
                 else
-                    # Idle timeout reached -> blank again
                     save_and_blank_backlight
                     is_blank=1
                 fi
             fi
         done
     ) </dev/null >/dev/null 2>&1 &
+    echo "$!" > "$BL_PID_FILE"
 }
 
-# Parse Follower Display (external) modes from SurfaceFlinger scheduler and pick matching hwcId
 find_ext_hwc_id() {
     want_hz="$1"
     [ -z "$want_hz" ] && return 1
@@ -225,7 +210,7 @@ set_nav_threebutton() {
         cmd overlay enable com.android.internal.systemui.navbar.threebutton >/dev/null 2>&1
     settings put secure hide_navigationbar_enable 0 >/dev/null 2>&1
     log "NAV -> switched to three-button bar"
-    echo "OK: 瀹告彃鍨忛幑顫礋娑撳鏁€佃壈鍩?
+    echo "OK: 已切换为三键导航"
 }
 
 set_nav_gestural() {
@@ -233,10 +218,9 @@ set_nav_gestural() {
         cmd overlay enable com.android.internal.systemui.navbar.gestural >/dev/null 2>&1
     settings put secure hide_navigationbar_enable 1 >/dev/null 2>&1
     log "NAV -> restored full-screen gestural navigation"
-    echo "OK: 瀹稿弶浠径宥呭弿闂堛垹鐫嗛幍瀣◢"
+    echo "OK: 已恢复全面屏手势"
 }
 
-# Handle one-shot CLI invocations before daemonizing
 case "$1" in
     --apply-hz)
         apply_hwc_hz "$2"
@@ -256,12 +240,12 @@ case "$1" in
         ;;
     --blackscreen-start)
         run_blackscreen_watcher "${2:-8}"
-        echo "OK: 姒涙垵鐫嗛幎鏇炵潌瀹告彃绱戦崥顖ょ礄鐟欙附甯堕悙閫涘瘨閿?{2:-8}缁夋帗妫ら幙宥勭稊閼奉亜濮╅幁顖氱潌閿?
+        echo "OK: 黑屏投屏已开启（防误触唤醒，${2:-8}秒无操作自动息屏）"
         exit 0
         ;;
     --blackscreen-stop)
         stop_blackscreen
-        echo "OK: 瀹稿弶浠径宥呴挬閺夊灝鍞寸仦蹇撶埗娴?
+        echo "OK: 已恢复平板内屏常亮"
         exit 0
         ;;
     --daemon)
@@ -272,7 +256,6 @@ case "$1" in
         ;;
 esac
 
-# Read live config from SystemProperties override or LSPosed XSharedPreferences XML
 read_hook_config() {
     CFG_ENABLED=0
     CFG_DRYRUN=0
