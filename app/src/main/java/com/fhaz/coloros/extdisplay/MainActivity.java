@@ -37,7 +37,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
-    private static final String APP_VERSION = "2.0.0";
+    private static final String APP_VERSION = "1.0.0";
     private static final String DAEMON_DIR = "/data/adb/service.d";
     private static final String DAEMON_SCRIPT = DAEMON_DIR + "/ext_display_16x9.sh";
     private static final String GRAB_BIN = DAEMON_DIR + "/touch_wake_grab";

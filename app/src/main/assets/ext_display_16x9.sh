@@ -3,7 +3,7 @@
 # Location: /data/adb/service.d/ext_display_16x9.sh (chmod 755, LF line endings)
 # Safety: Pure userspace runtime control; never modifies boot/system/vendor partitions.
 
-SCRIPT_VERSION="2.0.0"
+SCRIPT_VERSION="1.0.0"
 RELOAD_LAUNCHER=1
 POLL_INTERVAL=2
 PID_FILE="/dev/.ext_display_16x9.pid"
