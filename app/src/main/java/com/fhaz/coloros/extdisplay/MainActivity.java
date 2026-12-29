@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
     private final String[] mTimeoutLabels = {"5秒", "8秒", "15秒", "30秒"};
     private TextView[] mTimeoutChips;
     private Switch mSwitchEnabled;
+    private Switch mSwitchDpColorLock;
     private Switch mSwitchNavExitToggle;
     private TextView mNavExitDesc;
     private Switch mSwitchDryRun;
@@ -806,6 +807,20 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setVisibility(View.GONE);
         addSpacer(body, 10);
+
+        mSwitchDpColorLock = new Switch(this);
+        mSwitchDpColorLock.setText("DP 防色域切换闪黑（投屏时锁定 Native 色域，需 Root）");
+        mSwitchDpColorLock.setTextColor(cTextPrimary);
+        mSwitchDpColorLock.setTextSize(13);
+        mSwitchDpColorLock.setChecked(mPrefs.getBoolean("dp_color_lock", true));
+        mSwitchDpColorLock.setPadding(0, dp(4), 0, dp(6));
+        mSwitchDpColorLock.setOnCheckedChangeListener((b, c) -> {
+            mPrefs.edit().putBoolean("dp_color_lock", c).apply();
+            if (mBackend == PrivilegedShell.Backend.ROOT && mExtConnectedNow) {
+                runScriptAction(c ? "--color-lock-on" : "--color-lock-off", false);
+            }
+        });
+        body.addView(mSwitchDpColorLock);
 
         mSwitchEnabled = new Switch(this);
         mSwitchEnabled.setText("启用模块（关闭即熔断放行系统原逻辑）");

@@ -60,6 +60,35 @@ public class ExtDisplayHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static float resolveTargetFps(Object localDisplayDevice, int targetHz) {
+        if (targetHz <= 0) return 0f;
+        if (targetHz < 900) return (float) targetHz;
+        try {
+            @SuppressWarnings("unchecked")
+            SparseArray<Object> supportedModes =
+                    (SparseArray<Object>) XposedHelpers.getObjectField(localDisplayDevice, "mSupportedModes");
+            if (supportedModes == null || supportedModes.size() == 0) return 0f;
+            long maxPixels = 0;
+            for (int i = 0; i < supportedModes.size(); i++) {
+                Display.Mode m = (Display.Mode) XposedHelpers.getObjectField(supportedModes.valueAt(i), "mMode");
+                if (m != null) {
+                    long px = (long) m.getPhysicalWidth() * m.getPhysicalHeight();
+                    if (px > maxPixels) maxPixels = px;
+                }
+            }
+            float bestFps = 0f;
+            for (int i = 0; i < supportedModes.size(); i++) {
+                Display.Mode m = (Display.Mode) XposedHelpers.getObjectField(supportedModes.valueAt(i), "mMode");
+                if (m == null) continue;
+                if ((long) m.getPhysicalWidth() * m.getPhysicalHeight() != maxPixels) continue;
+                if (m.getRefreshRate() > bestFps) bestFps = m.getRefreshRate();
+            }
+            return bestFps;
+        } catch (Throwable t) {
+            return 0f;
+        }
+    }
+
     /**
      * Find the Display.Mode with max physical resolution whose refresh rate is closest to targetHz.
      */
@@ -221,9 +250,11 @@ public class ExtDisplayHook implements IXposedHookLoadPackage {
                     Object specs = param.args[1];
                     if (specs == null) return;
                     try {
-                        float minFps = cfg.refreshRate - 1.0f;
-                        float maxFps = cfg.refreshRate + 1.0f;
-                        XposedHelpers.setBooleanField(specs, "allowGroupSwitching", true);
+                        float resolvedFps = resolveTargetFps(param.thisObject, cfg.refreshRate);
+                        if (resolvedFps <= 0f) return;
+                        float minFps = resolvedFps - 1.0f;
+                        float maxFps = resolvedFps + 1.0f;
+                        XposedHelpers.setBooleanField(specs, "allowGroupSwitching", false);
                         for (String rangeField : new String[]{"primaryRanges", "appRequestRanges"}) {
                             Object ranges = XposedHelpers.getObjectField(specs, rangeField);
                             if (ranges == null) continue;
@@ -235,7 +266,7 @@ public class ExtDisplayHook implements IXposedHookLoadPackage {
                                 }
                             }
                         }
-                        log("A5 setDesiredDisplayModeSpecsAsync locked to [" + minFps + ", " + maxFps + "] Hz (allowGroupSwitching=true)");
+                        log("A5 setDesiredDisplayModeSpecsAsync locked to [" + minFps + ", " + maxFps + "] Hz (allowGroupSwitching=false)");
                     } catch (Throwable t) {
                         log("A5 setDesiredDisplayModeSpecsAsync error: " + t);
                     }

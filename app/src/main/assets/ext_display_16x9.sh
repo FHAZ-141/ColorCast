@@ -239,6 +239,15 @@ find_ext_hwc_id() {
     '
 }
 
+get_active_ext_hwc_id() {
+    out="$(service call "$QTI_SVC" 5 i32 2 2>/dev/null)"
+    # Parcel(00000000 00000002 '........') -> second 32-bit hex word is active hwcId
+    hex="$(echo "$out" | sed -n 's/.*Parcel([[:space:]]*00000000[[:space:]]*\([0-9a-fA-F]\{8\}\).*/\1/p' | head -n 1)"
+    if [ -n "$hex" ]; then
+        printf '%d\n' "0x$hex" 2>/dev/null
+    fi
+}
+
 apply_hwc_hz() {
     req_hz="$1"
     if [ -z "$req_hz" ] || [ "$req_hz" = "0" ] || [ "$req_hz" = "auto" ]; then
@@ -250,6 +259,12 @@ apply_hwc_hz() {
         echo "ERR: no matching hwcId for target=${req_hz}Hz"
         return 1
     fi
+    cur_hwc="$(get_active_ext_hwc_id)"
+    if [ -n "$cur_hwc" ] && [ "$cur_hwc" = "$hwc_id" ]; then
+        log "HWC Hz skip: already active (hwcId=$hwc_id, target=${req_hz})"
+        echo "OK: 已处于目标刷新率 (hwcId=$hwc_id)"
+        return 0
+    fi
     sc_out="$(service call "$QTI_SVC" 6 i32 2 i32 "$hwc_id" 2>&1)"
     rc=$?
     if [ "$rc" = "0" ] && echo "$sc_out" | grep -q "00000000"; then
@@ -260,6 +275,20 @@ apply_hwc_hz() {
         log "HWC Hz failed: target=${req_hz} hwcId=$hwc_id rc=$rc out=$sc_out"
         echo "ERR: 高通 HWC 硬件切档失败（当前设备或 HAL 可能不支持 IDisplayConfig V14）"
         return 1
+    fi
+}
+
+set_dp_color_lock() {
+    val="$1"
+    [ "$(id -u 2>/dev/null)" = "0" ] || return 0
+    if [ "$val" = "1" ]; then
+        service call SurfaceFlinger 1023 i32 1 >/dev/null 2>&1
+        log "DP COLOR LOCK -> enabled (SurfaceFlinger native color mode 1023=1)"
+        echo "OK: 已开启 DP 防色域切换闪黑"
+    else
+        service call SurfaceFlinger 1023 i32 0 >/dev/null 2>&1
+        log "DP COLOR LOCK -> restored normal color management (1023=0)"
+        echo "OK: 已恢复系统默认色彩管理"
     fi
 }
 
@@ -387,6 +416,18 @@ compute_scaled_density() {
     echo $(( pdpi * pct / 100 ))
 }
 
+apply_size_if_changed() {
+    target_sz="$1"
+    target_dpi="$2"
+    cur_ov="$(wm size 2>/dev/null | sed -n 's/^Override size:[[:space:]]*\([0-9]*x[0-9]*\).*/\1/p' | head -n 1)"
+    if [ -n "$target_sz" ] && [ "$cur_ov" = "$target_sz" ]; then
+        return 0
+    fi
+    [ -n "$target_sz" ] && wm size "$target_sz" >/dev/null 2>&1
+    [ -n "$target_dpi" ] && wm density "$target_dpi" >/dev/null 2>&1
+    [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
+}
+
 apply_aspect_ratio() {
     ratio="$1"
     [ -z "$ratio" ] && ratio="16:9"
@@ -394,27 +435,21 @@ apply_aspect_ratio() {
         16:9)
             sz="$(compute_ratio_size 16 9)"
             dpi="$(compute_scaled_density 95)"
-            [ -n "$sz" ] && wm size "$sz" >/dev/null 2>&1
-            [ -n "$dpi" ] && wm density "$dpi" >/dev/null 2>&1
-            [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
+            apply_size_if_changed "$sz" "$dpi"
             log "RATIO -> applied 16:9 ($sz, dpi $dpi)"
             echo "OK: 已切换为 16:9（${sz}）"
             ;;
         16:10)
             sz="$(compute_ratio_size 16 10)"
             dpi="$(compute_scaled_density 95)"
-            [ -n "$sz" ] && wm size "$sz" >/dev/null 2>&1
-            [ -n "$dpi" ] && wm density "$dpi" >/dev/null 2>&1
-            [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
+            apply_size_if_changed "$sz" "$dpi"
             log "RATIO -> applied 16:10 ($sz, dpi $dpi)"
             echo "OK: 已切换为 16:10（${sz}）"
             ;;
         21:9)
             sz="$(compute_ratio_size 21 9)"
             dpi="$(compute_scaled_density 85)"
-            [ -n "$sz" ] && wm size "$sz" >/dev/null 2>&1
-            [ -n "$dpi" ] && wm density "$dpi" >/dev/null 2>&1
-            [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
+            apply_size_if_changed "$sz" "$dpi"
             log "RATIO -> applied 21:9 ($sz, dpi $dpi)"
             echo "OK: 已切换为 21:9（${sz}）"
             ;;
@@ -428,7 +463,7 @@ apply_aspect_ratio() {
             ;;
         *)
             sz="$(compute_ratio_size 16 9)"
-            [ -n "$sz" ] && wm size "$sz" >/dev/null 2>&1
+            apply_size_if_changed "$sz" ""
             log "RATIO -> fallback 16:9 ($sz)"
             echo "OK: 已切换为 16:9"
             ;;
@@ -564,6 +599,14 @@ case "$1" in
         echo "OK: 已恢复平板内屏常亮"
         exit 0
         ;;
+    --color-lock-on)
+        set_dp_color_lock 1
+        exit 0
+        ;;
+    --color-lock-off)
+        set_dp_color_lock 0
+        exit 0
+        ;;
     --daemon)
         ;;
     *)
@@ -580,6 +623,7 @@ read_hook_config() {
     CFG_RATIO="16:9"
     CFG_NAV_MODE="threebutton"
     CFG_NAV_SWITCH_ON_EXIT=1
+    CFG_DP_COLOR_LOCK=1
     CFG_BLACK_SEC=8
 
     prop="$(getprop debug.fhaz.ext_hook 2>/dev/null)"
@@ -629,6 +673,13 @@ read_hook_config() {
             CFG_NAV_SWITCH_ON_EXIT=1
         fi
 
+        # DP anti-flicker native color lock (default on)
+        if grep -q 'name="dp_color_lock" value="false"' "$xml"; then
+            CFG_DP_COLOR_LOCK=0
+        else
+            CFG_DP_COLOR_LOCK=1
+        fi
+
         if grep -q 'name="mode">blackscreen<' "$xml"; then
             CFG_MODE="blackscreen"
         elif grep -q 'name="mode">extended<' "$xml"; then
@@ -667,6 +718,7 @@ apply_16x9() {
 
 restore_native() {
     stop_blackscreen
+    set_dp_color_lock 0 >/dev/null 2>&1
     if wm size 2>/dev/null | grep -q "Override size"; then
         wm size reset >/dev/null 2>&1
         wm density reset >/dev/null 2>&1
@@ -686,6 +738,11 @@ restore_native() {
 
 on_ext_connected() {
     read_hook_config
+    if [ "$CFG_DP_COLOR_LOCK" = "1" ]; then
+        set_dp_color_lock 1 >/dev/null 2>&1
+    else
+        set_dp_color_lock 0 >/dev/null 2>&1
+    fi
     if [ "$CFG_ENABLED" = "1" ] && [ "$CFG_DRYRUN" = "0" ] && [ "$CFG_MODE" = "extended" ]; then
         restore_native
         log "EXT CONNECTED (extended) -> kept tablet native ratio"
