@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ColorOS 外接屏控制</string>
+    <string name="xposed_desc">ColorOS 16 有线外接屏镜像/独立扩展屏切换与 60/120/144Hz 刷新率解锁（含安全熔断开关）</string>
+</resources>

@@ -1,0 +1,631 @@
+package com.fhaz.coloros.extdisplay;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
+import android.os.Bundle;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class MainActivity extends Activity {
+    private static final String DAEMON_SCRIPT = "/data/adb/service.d/ext_display_16x9.sh";
+
+    private SharedPreferences mPrefs;
+    private boolean mWorldReadableOk = false;
+    private boolean mIsDark = false;
+
+    // Theme palette
+    private int cBg;
+    private int cCard;
+    private int cCardBorder;
+    private int cSurfaceAlt;
+    private int cTextPrimary;
+    private int cTextSecondary;
+    private int cAccent;
+    private int cAccentSoft;
+    private int cGreen;
+    private int cGreenSoft;
+    private int cAmber;
+    private int cAmberSoft;
+
+    // State
+    private String mSelectedMode = HookConfig.MODE_MIRROR;
+    private int mSelectedHz = 144;
+
+    // Views
+    private TextView mHeroFpsView;
+    private TextView mHeroSubView;
+    private TextView mBadgeModule;
+    private TextView mBadgeRoot;
+    private TextView mModeMirrorCard;
+    private TextView mModeExtendedCard;
+    private final int[] mHzValues = {0, 60, 120, 144, 999};
+    private final String[] mHzLabels = {"自动", "60Hz", "120Hz", "144Hz", "最高"};
+    private TextView[] mHzChips;
+    private Switch mSwitchEnabled;
+    private Switch mSwitchAutoNav;
+    private Switch mSwitchDryRun;
+    private TextView mDiagText;
+
+    @SuppressWarnings("deprecation")
+    private SharedPreferences openPrefs() {
+        try {
+            SharedPreferences p = getSharedPreferences(HookConfig.PREF_NAME, Context.MODE_WORLD_READABLE);
+            mWorldReadableOk = true;
+            return p;
+        } catch (SecurityException e) {
+            mWorldReadableOk = false;
+            return getSharedPreferences(HookConfig.PREF_NAME, Context.MODE_PRIVATE);
+        }
+    }
+
+    private void initPalette() {
+        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        mIsDark = (night == Configuration.UI_MODE_NIGHT_YES);
+        if (mIsDark) {
+            cBg = Color.parseColor("#0B1120");
+            cCard = Color.parseColor("#141E33");
+            cCardBorder = Color.parseColor("#24324D");
+            cSurfaceAlt = Color.parseColor("#1B2842");
+            cTextPrimary = Color.parseColor("#F8FAFC");
+            cTextSecondary = Color.parseColor("#94A3B8");
+            cAccent = Color.parseColor("#38BDF8");
+            cAccentSoft = Color.parseColor("#1E3A5F");
+            cGreen = Color.parseColor("#34D399");
+            cGreenSoft = Color.parseColor("#113A2F");
+            cAmber = Color.parseColor("#FBBF24");
+            cAmberSoft = Color.parseColor("#3B2D12");
+        } else {
+            cBg = Color.parseColor("#F1F5F9");
+            cCard = Color.parseColor("#FFFFFF");
+            cCardBorder = Color.parseColor("#E2E8F0");
+            cSurfaceAlt = Color.parseColor("#F8FAFC");
+            cTextPrimary = Color.parseColor("#0F172A");
+            cTextSecondary = Color.parseColor("#64748B");
+            cAccent = Color.parseColor("#0284C7");
+            cAccentSoft = Color.parseColor("#E0F2FE");
+            cGreen = Color.parseColor("#059669");
+            cGreenSoft = Color.parseColor("#D1FAE5");
+            cAmber = Color.parseColor("#D97706");
+            cAmberSoft = Color.parseColor("#FEF3C7");
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        initPalette();
+        mPrefs = openPrefs();
+        mSelectedMode = mPrefs.getString("mode", HookConfig.MODE_MIRROR);
+        mSelectedHz = mPrefs.getInt("refresh_rate", 144);
+
+        Window win = getWindow();
+        win.setStatusBarColor(cBg);
+        win.setNavigationBarColor(cBg);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(cBg);
+        scroll.setFillViewport(true);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        int hPad = dp(28);
+        page.setPadding(hPad, dp(36), hPad, dp(28));
+        scroll.addView(page, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT,
+                ScrollView.LayoutParams.WRAP_CONTENT));
+
+        // Top Bar
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("ColorOS 外接屏控制");
+        title.setTextSize(26);
+        title.setTextColor(cTextPrimary);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("OnePlus Pad 2 Pro · ColorOS 16 · v1.3.0 平板控制台");
+        subtitle.setTextSize(13);
+        subtitle.setTextColor(cTextSecondary);
+        titleCol.addView(title);
+        titleCol.addView(subtitle);
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btnRefreshTop = new TextView(this);
+        btnRefreshTop.setText("刷新硬件状态");
+        btnRefreshTop.setTextSize(13);
+        btnRefreshTop.setTextColor(cAccent);
+        btnRefreshTop.setTypeface(Typeface.DEFAULT_BOLD);
+        btnRefreshTop.setPadding(dp(18), dp(10), dp(18), dp(10));
+        btnRefreshTop.setBackground(roundedBox(cAccentSoft, cAccent, dp(22)));
+        btnRefreshTop.setOnClickListener(v -> refreshDisplayStatus());
+        header.addView(btnRefreshTop);
+        page.addView(header);
+        addSpacer(page, 20);
+
+        // Build all 5 modular cards
+        LinearLayout heroCard = buildHeroCard();
+        LinearLayout gestureSafetyCard = buildGestureSafetyCard();
+        LinearLayout hzCard = buildHzCard();
+        LinearLayout modeCard = buildModeCard();
+        LinearLayout diagCard = buildDiagCard();
+
+        // Responsive Tablet 2-Column vs Portrait 1-Column
+        int screenWidthDp = getResources().getConfiguration().screenWidthDp;
+        if (screenWidthDp >= 600) {
+            LinearLayout columns = new LinearLayout(this);
+            columns.setOrientation(LinearLayout.HORIZONTAL);
+            columns.setBaselineAligned(false);
+
+            LinearLayout leftCol = new LinearLayout(this);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.addView(heroCard);
+            addSpacer(leftCol, 16);
+            leftCol.addView(gestureSafetyCard);
+
+            LinearLayout rightCol = new LinearLayout(this);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol.addView(hzCard);
+            addSpacer(rightCol, 16);
+            rightCol.addView(modeCard);
+            addSpacer(rightCol, 16);
+            rightCol.addView(diagCard);
+
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 4.3f);
+            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 5.7f);
+            rightLp.leftMargin = dp(18);
+            columns.addView(leftCol, leftLp);
+            columns.addView(rightCol, rightLp);
+            page.addView(columns);
+        } else {
+            page.addView(heroCard);
+            addSpacer(page, 14);
+            page.addView(hzCard);
+            addSpacer(page, 14);
+            page.addView(modeCard);
+            addSpacer(page, 14);
+            page.addView(gestureSafetyCard);
+            addSpacer(page, 14);
+            page.addView(diagCard);
+        }
+
+        setContentView(scroll);
+        refreshDisplayStatus();
+    }
+
+    private LinearLayout buildHeroCard() {
+        LinearLayout heroCard = makeCard();
+        TextView heroLabel = new TextView(this);
+        heroLabel.setText("外接屏实时硬件输出（高通 Composer3）");
+        heroLabel.setTextSize(13);
+        heroLabel.setTextColor(cTextSecondary);
+        heroCard.addView(heroLabel);
+
+        mHeroFpsView = new TextView(this);
+        mHeroFpsView.setText("正在读取硬件状态...");
+        mHeroFpsView.setTextSize(30);
+        mHeroFpsView.setTypeface(Typeface.DEFAULT_BOLD);
+        mHeroFpsView.setTextColor(cTextPrimary);
+        mHeroFpsView.setPadding(0, dp(8), 0, dp(6));
+        heroCard.addView(mHeroFpsView);
+
+        mHeroSubView = new TextView(this);
+        mHeroSubView.setText("自动区分硬件真实输出与 SurfaceFlinger 逻辑缓存");
+        mHeroSubView.setTextSize(12);
+        mHeroSubView.setTextColor(cTextSecondary);
+        heroCard.addView(mHeroSubView);
+
+        addSpacer(heroCard, 14);
+        LinearLayout badges = new LinearLayout(this);
+        badges.setOrientation(LinearLayout.HORIZONTAL);
+        mBadgeModule = makeBadge(
+                mWorldReadableOk ? "● Vector/LSPosed 已激活" : "● 模块未激活",
+                mWorldReadableOk ? cGreen : cAmber,
+                mWorldReadableOk ? cGreenSoft : cAmberSoft);
+        mBadgeRoot = makeBadge("● 检测 Root...", cTextSecondary, cSurfaceAlt);
+        badges.addView(mBadgeModule);
+        badges.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        badges.addView(mBadgeRoot);
+        heroCard.addView(badges);
+        return heroCard;
+    }
+
+    private LinearLayout buildGestureSafetyCard() {
+        LinearLayout card = makeCard();
+        TextView t = new TextView(this);
+        t.setText("全面屏手势修复与安全开关");
+        t.setTextSize(15);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(cTextPrimary);
+        card.addView(t);
+
+        TextView hint = new TextView(this);
+        hint.setText("镜像 16:9 覆盖时系统会折叠底部手势热区；开启自动联动可插线切三键、拔线恢复手势（独立扩展屏不受影响）");
+        hint.setTextSize(12);
+        hint.setTextColor(cTextSecondary);
+        hint.setPadding(0, dp(4), 0, dp(10));
+        card.addView(hint);
+
+        mSwitchAutoNav = new Switch(this);
+        mSwitchAutoNav.setText("镜像模式自动切三键导航（防底部上滑失效）");
+        mSwitchAutoNav.setTextColor(cTextPrimary);
+        mSwitchAutoNav.setTextSize(13);
+        mSwitchAutoNav.setChecked(mPrefs.getBoolean("auto_nav_fix", true));
+        mSwitchAutoNav.setPadding(0, dp(6), 0, dp(8));
+        mSwitchAutoNav.setOnCheckedChangeListener((b, c) -> saveConfig(false));
+        card.addView(mSwitchAutoNav);
+
+        LinearLayout navBtns = new LinearLayout(this);
+        navBtns.setOrientation(LinearLayout.HORIZONTAL);
+        TextView btnThree = makeActionPill("立即切三键导航", cAccent, cAccentSoft);
+        btnThree.setOnClickListener(v -> runNavAction("--nav-threebutton"));
+        TextView btnGest = makeActionPill("恢复全面屏手势", cTextPrimary, cSurfaceAlt);
+        btnGest.setOnClickListener(v -> runNavAction("--nav-gestural"));
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp2.leftMargin = dp(8);
+        navBtns.addView(btnThree, lp1);
+        navBtns.addView(btnGest, lp2);
+        card.addView(navBtns);
+        addSpacer(card, 14);
+
+        mSwitchEnabled = new Switch(this);
+        mSwitchEnabled.setText("启用模块（关闭即熔断放行原逻辑）");
+        mSwitchEnabled.setTextColor(cTextPrimary);
+        mSwitchEnabled.setTextSize(13);
+        mSwitchEnabled.setChecked(mPrefs.getBoolean("enabled", true));
+        mSwitchEnabled.setPadding(0, dp(6), 0, dp(6));
+        mSwitchEnabled.setOnCheckedChangeListener((b, c) -> saveConfig(false));
+        card.addView(mSwitchEnabled);
+
+        mSwitchDryRun = new Switch(this);
+        mSwitchDryRun.setText("Dry-Run 仅打日志模式（排查签名用）");
+        mSwitchDryRun.setTextColor(cTextSecondary);
+        mSwitchDryRun.setTextSize(12);
+        mSwitchDryRun.setChecked(mPrefs.getBoolean("dry_run", false));
+        mSwitchDryRun.setPadding(0, dp(4), 0, dp(2));
+        mSwitchDryRun.setOnCheckedChangeListener((b, c) -> saveConfig(false));
+        card.addView(mSwitchDryRun);
+        return card;
+    }
+
+    private LinearLayout buildHzCard() {
+        LinearLayout hzCard = makeCard();
+        TextView hzTitle = new TextView(this);
+        hzTitle.setText("外接屏刷新率（点击 0.2s 硬件秒切，无需重插）");
+        hzTitle.setTextSize(15);
+        hzTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        hzTitle.setTextColor(cTextPrimary);
+        hzCard.addView(hzTitle);
+
+        TextView hzDesc = new TextView(this);
+        hzDesc.setText("ULT-unite HDMI 2.0 扩展坞最高 144Hz · C-to-DP 1.4 直连最高 180Hz");
+        hzDesc.setTextSize(12);
+        hzDesc.setTextColor(cTextSecondary);
+        hzDesc.setPadding(0, dp(3), 0, dp(14));
+        hzCard.addView(hzDesc);
+
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        mHzChips = new TextView[mHzValues.length];
+        for (int i = 0; i < mHzValues.length; i++) {
+            final int hzVal = mHzValues[i];
+            TextView chip = new TextView(this);
+            chip.setText(mHzLabels[i]);
+            chip.setTextSize(14);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(6), dp(14), dp(6), dp(14));
+            chip.setOnClickListener(v -> {
+                mSelectedHz = hzVal;
+                updateHzChipStyles();
+                saveConfig(true);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            chipRow.addView(chip, lp);
+            mHzChips[i] = chip;
+        }
+        hzCard.addView(chipRow);
+        updateHzChipStyles();
+        return hzCard;
+    }
+
+    private LinearLayout buildModeCard() {
+        LinearLayout modeCard = makeCard();
+        TextView modeTitle = new TextView(this);
+        modeTitle.setText("外接屏输出模式");
+        modeTitle.setTextSize(15);
+        modeTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        modeTitle.setTextColor(cTextPrimary);
+        modeCard.addView(modeTitle);
+
+        TextView modeDesc = new TextView(this);
+        modeDesc.setText("切换输出模式后，重新插拔一次扩展坞/线材生效");
+        modeDesc.setTextSize(12);
+        modeDesc.setTextColor(cTextSecondary);
+        modeDesc.setPadding(0, dp(3), 0, dp(14));
+        modeCard.addView(modeDesc);
+
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        mModeMirrorCard = new TextView(this);
+        mModeMirrorCard.setText("镜像模式（Mirror）\n同步平板画面 + 16:9 无黑边自适应");
+        mModeMirrorCard.setTextSize(13);
+        mModeMirrorCard.setLineSpacing(dp(4), 1f);
+        mModeMirrorCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        mModeMirrorCard.setOnClickListener(v -> {
+            mSelectedMode = HookConfig.MODE_MIRROR;
+            updateModeCardStyles();
+            saveConfig(false);
+        });
+
+        mModeExtendedCard = new TextView(this);
+        mModeExtendedCard.setText("独立扩展屏（Extended）\n外接原生 2K 桌面 · 平板保持 7:5 与完整手势");
+        mModeExtendedCard.setTextSize(13);
+        mModeExtendedCard.setLineSpacing(dp(4), 1f);
+        mModeExtendedCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+        mModeExtendedCard.setOnClickListener(v -> {
+            mSelectedMode = HookConfig.MODE_EXTENDED;
+            updateModeCardStyles();
+            saveConfig(false);
+        });
+
+        LinearLayout.LayoutParams mLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams mLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        mLp2.leftMargin = dp(12);
+        modeRow.addView(mModeMirrorCard, mLp1);
+        modeRow.addView(mModeExtendedCard, mLp2);
+        modeCard.addView(modeRow);
+        updateModeCardStyles();
+        return modeCard;
+    }
+
+    private LinearLayout buildDiagCard() {
+        LinearLayout card = makeCard();
+        TextView t = new TextView(this);
+        t.setText("实时硬件与逻辑诊断");
+        t.setTextSize(14);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(cTextPrimary);
+        card.addView(t);
+        addSpacer(card, 10);
+
+        mDiagText = new TextView(this);
+        mDiagText.setTextSize(12);
+        mDiagText.setTextColor(cTextSecondary);
+        mDiagText.setBackground(roundedBox(cSurfaceAlt, cCardBorder, dp(12)));
+        mDiagText.setPadding(dp(14), dp(12), dp(14), dp(12));
+        mDiagText.setTypeface(Typeface.MONOSPACE);
+        card.addView(mDiagText);
+        return card;
+    }
+
+    private void runNavAction(String flag) {
+        new Thread(() -> {
+            String out = runSu(DAEMON_SCRIPT + " " + flag);
+            runOnUiThread(() -> Toast.makeText(this,
+                    out.isEmpty() ? "请先在 KernelSU 管理器授予本应用 Root 权限" : out,
+                    Toast.LENGTH_SHORT).show());
+        }).start();
+    }
+
+    private void updateHzChipStyles() {
+        for (int i = 0; i < mHzValues.length; i++) {
+            boolean active = (mHzValues[i] == mSelectedHz);
+            mHzChips[i].setTextColor(active ? Color.WHITE : cTextPrimary);
+            mHzChips[i].setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(12)));
+        }
+    }
+
+    private void updateModeCardStyles() {
+        boolean isExt = HookConfig.MODE_EXTENDED.equals(mSelectedMode);
+        mModeMirrorCard.setTextColor(!isExt ? cAccent : cTextPrimary);
+        mModeMirrorCard.setTypeface(!isExt ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        mModeMirrorCard.setBackground(roundedBox(!isExt ? cAccentSoft : cSurfaceAlt, !isExt ? cAccent : cCardBorder, dp(14)));
+
+        mModeExtendedCard.setTextColor(isExt ? cAccent : cTextPrimary);
+        mModeExtendedCard.setTypeface(isExt ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        mModeExtendedCard.setBackground(roundedBox(isExt ? cAccentSoft : cSurfaceAlt, isExt ? cAccent : cCardBorder, dp(14)));
+    }
+
+    private void saveConfig(boolean applyHwcNow) {
+        boolean enabled = mSwitchEnabled.isChecked();
+        boolean dryRun = mSwitchDryRun.isChecked();
+        boolean autoNav = mSwitchAutoNav.isChecked();
+
+        mPrefs.edit()
+                .putBoolean("enabled", enabled)
+                .putBoolean("dry_run", dryRun)
+                .putBoolean("auto_nav_fix", autoNav)
+                .putString("mode", mSelectedMode)
+                .putInt("refresh_rate", mSelectedHz)
+                .apply();
+
+        new Thread(() -> {
+            runSu("setprop debug.fhaz.ext_hook ''");
+            if (applyHwcNow && enabled && !dryRun && mSelectedHz > 0) {
+                String out = runSu(DAEMON_SCRIPT + " --apply-hz " + mSelectedHz);
+                runOnUiThread(() -> {
+                    if (out.startsWith("OK:")) {
+                        String hzLbl = mSelectedHz >= 900 ? "最高刷新率" : (mSelectedHz + " Hz");
+                        Toast.makeText(this, "硬件已切换至 " + hzLbl, Toast.LENGTH_SHORT).show();
+                    } else if (out.isEmpty()) {
+                        Toast.makeText(this, "已保存；请在 KernelSU 授权本应用 Root 以实时切档", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, out, Toast.LENGTH_SHORT).show();
+                    }
+                    refreshDisplayStatus();
+                });
+            } else {
+                runOnUiThread(() -> {
+                    String hzLbl = mSelectedHz == 0 ? "自动" : (mSelectedHz >= 900 ? "最高" : mSelectedHz + "Hz");
+                    Toast.makeText(this, "已保存：" + (HookConfig.MODE_EXTENDED.equals(mSelectedMode) ? "独立扩展屏" : "镜像模式")
+                            + " / " + hzLbl, Toast.LENGTH_SHORT).show();
+                    refreshDisplayStatus();
+                });
+            }
+        }).start();
+    }
+
+    private void refreshDisplayStatus() {
+        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        StringBuilder logicalSb = new StringBuilder();
+        boolean hasLogicalExt = false;
+        if (dm != null) {
+            for (Display d : dm.getDisplays()) {
+                Display.Mode m = d.getMode();
+                boolean isExt = d.getDisplayId() != Display.DEFAULT_DISPLAY;
+                if (isExt) hasLogicalExt = true;
+                logicalSb.append(isExt ? "外接逻辑屏 " : "平板内屏 ")
+                        .append("#").append(d.getDisplayId()).append(": ")
+                        .append(m.getPhysicalWidth()).append("x").append(m.getPhysicalHeight())
+                        .append(" @ ").append(String.format("%.0f", m.getRefreshRate())).append("Hz")
+                        .append(isExt ? " (SF缓存)\n" : "\n");
+            }
+        }
+        final String logicalInfo = logicalSb.toString().trim();
+        final boolean extPresent = hasLogicalExt;
+
+        new Thread(() -> {
+            String uidOut = runSu("id");
+            boolean hasRoot = uidOut.contains("uid=0");
+            String hwc = hasRoot ? runSu(DAEMON_SCRIPT + " --status") : "";
+
+            runOnUiThread(() -> {
+                if (hasRoot) {
+                    mBadgeRoot.setText("● Root 权限就绪");
+                    mBadgeRoot.setTextColor(cGreen);
+                    mBadgeRoot.setBackground(roundedBox(cGreenSoft, 0, dp(20)));
+                } else {
+                    mBadgeRoot.setText("● 需在 KernelSU 授权 Root");
+                    mBadgeRoot.setTextColor(cAmber);
+                    mBadgeRoot.setBackground(roundedBox(cAmberSoft, 0, dp(20)));
+                }
+
+                String hwRes = extractGroup(hwc, "Display WxH:\\s*([0-9]+x[0-9]+)");
+                String hwFps = extractGroup(hwc, "cur:([0-9]+)");
+                String hwCfg = extractGroup(hwc, "active config index:\\s*([0-9]+)");
+
+                if (!hwFps.isEmpty() && !hwRes.isEmpty()) {
+                    mHeroFpsView.setText(hwRes + "  ·  " + hwFps + " Hz");
+                    mHeroFpsView.setTextColor(cGreen);
+                    mHeroSubView.setText("高通 HWC 硬件实测输出（activeConfig=" + hwCfg + "）· 逻辑层 SF 缓存显示 60Hz 属正常现象");
+                } else if (!extPresent) {
+                    mHeroFpsView.setText("未接入外接显示器");
+                    mHeroFpsView.setTextColor(cTextSecondary);
+                    mHeroSubView.setText("插入扩展坞或 C-to-DP 线后将自动应用配置");
+                } else if (!hasRoot) {
+                    mHeroFpsView.setText("外接屏已接入（需 Root 读取真实帧率）");
+                    mHeroFpsView.setTextColor(cAmber);
+                    mHeroSubView.setText("请在 KernelSU 管理器中授予「ColorOS 外接屏控制」Root 权限");
+                } else {
+                    mHeroFpsView.setText("外接屏已接入");
+                    mHeroFpsView.setTextColor(cAccent);
+                    mHeroSubView.setText("点击右侧刷新率按钮可立即硬件切档");
+                }
+
+                StringBuilder diag = new StringBuilder();
+                diag.append(logicalInfo);
+                if (!hwc.isEmpty()) {
+                    diag.append("\n\n[Composer3 硬件实测]\n").append(hwc);
+                }
+                diag.append("\n\n应急熔断: su -c \"setprop debug.fhaz.ext_hook disabled\"");
+                mDiagText.setText(diag.toString());
+            });
+        }).start();
+    }
+
+    private String extractGroup(String text, String regex) {
+        if (text == null || text.isEmpty()) return "";
+        Matcher m = Pattern.compile(regex).matcher(text);
+        return m.find() && m.groupCount() >= 1 ? m.group(1) : "";
+    }
+
+    private String runSu(String cmd) {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder out = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (out.length() > 0) out.append('\n');
+                out.append(line);
+            }
+            p.waitFor();
+            return out.toString().trim();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private LinearLayout makeCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(18), dp(20), dp(18));
+        card.setBackground(roundedBox(cCard, cCardBorder, dp(18)));
+        return card;
+    }
+
+    private TextView makeActionPill(String text, int fg, int bg) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(12);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextColor(fg);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(10), dp(10), dp(10), dp(10));
+        tv.setBackground(roundedBox(bg, cCardBorder, dp(12)));
+        return tv;
+    }
+
+    private TextView makeBadge(String text, int fg, int bg) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(11);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextColor(fg);
+        tv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        tv.setBackground(roundedBox(bg, 0, dp(20)));
+        return tv;
+    }
+
+    private GradientDrawable roundedBox(int fillColor, int strokeColor, int radiusPx) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(fillColor);
+        gd.setCornerRadius(radiusPx);
+        if (strokeColor != 0) {
+            gd.setStroke(dp(1), strokeColor);
+        }
+        return gd;
+    }
+
+    private void addSpacer(LinearLayout parent, int heightDp) {
+        parent.addView(new View(this), new LinearLayout.LayoutParams(1, dp(heightDp)));
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+}
