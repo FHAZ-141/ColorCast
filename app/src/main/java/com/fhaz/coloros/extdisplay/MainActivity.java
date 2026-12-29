@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -24,11 +26,9 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -36,8 +36,11 @@ import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import rikka.shizuku.Shizuku;
+
 public class MainActivity extends Activity {
-    private static final String APP_VERSION = "1.0.0";
+    private static final String APP_VERSION = "1.1.0";
+    private static final int REQ_SHIZUKU = 1001;
     private static final String DAEMON_DIR = "/data/adb/service.d";
     private static final String DAEMON_SCRIPT = DAEMON_DIR + "/ext_display_16x9.sh";
     private static final String GRAB_BIN = DAEMON_DIR + "/touch_wake_grab";
@@ -45,10 +48,22 @@ public class MainActivity extends Activity {
     private SharedPreferences mPrefs;
     private boolean mWorldReadableOk = false;
     private boolean mIsDark = false;
+    private PrivilegedShell.Backend mBackend = PrivilegedShell.Backend.NONE;
     private final ExecutorService mRootExec = Executors.newSingleThreadExecutor();
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private DisplayManager mDisplayManager;
     private final Runnable mDebouncedRefresh = this::refreshDisplayStatus;
+
+    private final Shizuku.OnRequestPermissionResultListener mShizukuPermListener = (requestCode, grantResult) -> {
+        if (requestCode == REQ_SHIZUKU) {
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "Shizuku 授权成功，正在初始化免 Root 模式...", Toast.LENGTH_SHORT).show();
+                refreshDisplayStatus();
+            } else {
+                Toast.makeText(this, "Shizuku 授权被拒绝", Toast.LENGTH_SHORT).show();
+            }
+        }
+    };
 
     private final DisplayManager.DisplayListener mDisplayListener = new DisplayManager.DisplayListener() {
         @Override
@@ -178,6 +193,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         initPalette();
+        try {
+            Shizuku.addRequestPermissionResultListener(mShizukuPermListener);
+        } catch (Throwable ignored) {
+        }
         mDisplayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         mPrefs = openPrefs();
         String saved = mPrefs.getString("mode", HookConfig.MODE_MIRROR);
@@ -323,6 +342,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        try {
+            Shizuku.removeRequestPermissionResultListener(mShizukuPermListener);
+        } catch (Throwable ignored) {
+        }
         mRootExec.shutdownNow();
     }
 
@@ -397,7 +420,17 @@ public class MainActivity extends Activity {
                 mWorldReadableOk ? "● Xposed 已激活" : "● 模块未激活",
                 mWorldReadableOk ? cGreen : cAmber,
                 mWorldReadableOk ? cGreenSoft : cAmberSoft);
-        mBadgeRoot = makeBadge("● 检测 Root...", cTextSecondary, cSurfaceAlt);
+        mBadgeRoot = makeBadge("● 检测权限...", cTextSecondary, cSurfaceAlt);
+        mBadgeRoot.setOnClickListener(v -> {
+            if (mBackend == PrivilegedShell.Backend.NONE) {
+                haptic(v);
+                if (PrivilegedShell.isShizukuBinderAlive()) {
+                    PrivilegedShell.requestShizukuPermission(REQ_SHIZUKU);
+                } else {
+                    Toast.makeText(this, "请授予 Root 权限，或先启动 Shizuku 后点击此标签授权", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
         badges.addView(mBadgeModule);
         badges.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
         badges.addView(mBadgeRoot);
@@ -692,6 +725,10 @@ public class MainActivity extends Activity {
         mModeBlackCard.setPadding(dp(14), dp(14), dp(14), dp(14));
         mModeBlackCard.setOnClickListener(v -> {
             haptic(v);
+            if (mBackend == PrivilegedShell.Backend.SHIZUKU) {
+                Toast.makeText(this, "物理熄屏与防误触唤醒需要 Root 权限（Shizuku 模式下不可写入背光节点）", Toast.LENGTH_LONG).show();
+                return;
+            }
             mSelectedMode = HookConfig.MODE_BLACKSCREEN;
             updateModeCardStyles();
             saveConfig(false, true, false, false);
@@ -903,9 +940,9 @@ public class MainActivity extends Activity {
 
     private void runCastToggle(boolean enable) {
         mRootExec.execute(() -> {
-            String out = runSu(DAEMON_SCRIPT + (enable ? " --cast-enable" : " --cast-disable"));
+            String out = PrivilegedShell.execScript(this, enable ? "--cast-enable" : "--cast-disable");
             runOnUiThread(() -> Toast.makeText(this,
-                    out.isEmpty() ? "请先授予 ColorCast Root 权限并部署后台守护" : out,
+                    out.isEmpty() ? "请先授予 Root 或 Shizuku 权限" : out,
                     Toast.LENGTH_SHORT).show());
             try {
                 Thread.sleep(enable ? 1800 : 1000);
@@ -917,10 +954,10 @@ public class MainActivity extends Activity {
 
     private void runScriptAction(String args, boolean refreshAfter) {
         mRootExec.execute(() -> {
-            String out = runSu(DAEMON_SCRIPT + " " + args);
+            String out = PrivilegedShell.execScript(this, args);
             runOnUiThread(() -> {
                 Toast.makeText(this,
-                        out.isEmpty() ? "请先授予 ColorCast Root 权限" : out,
+                        out.isEmpty() ? "请先授予 Root 或 Shizuku 权限" : out,
                         Toast.LENGTH_SHORT).show();
                 if (refreshAfter) {
                     scheduleRefresh(400);
@@ -1050,20 +1087,22 @@ public class MainActivity extends Activity {
 
         final boolean extLive = mExtConnectedNow;
         mRootExec.execute(() -> {
-            runSu("setprop debug.fhaz.ext_hook ''");
+            if (mBackend == PrivilegedShell.Backend.ROOT) {
+                PrivilegedShell.execSu("setprop debug.fhaz.ext_hook ''");
+            }
             String msg = null;
             if (applyHwcNow && enabled && !dryRun && mSelectedHz > 0) {
-                String out = runSu(DAEMON_SCRIPT + " --apply-hz " + mSelectedHz);
+                String out = PrivilegedShell.execScript(this, "--apply-hz " + mSelectedHz);
                 if (out.startsWith("OK:")) {
                     msg = "硬件已切换至 " + (mSelectedHz >= 900 ? "最高刷新率" : (mSelectedHz + " Hz"));
                 } else {
-                    msg = out.isEmpty() ? "已保存；请授权 Root 并部署后台守护" : out;
+                    msg = out.isEmpty() ? "已保存；请先授权 Root 或 Shizuku" : out;
                 }
             }
             if (applyRatioNow) {
                 if (extLive) {
-                    String out = runSu(DAEMON_SCRIPT + " --apply-ratio " + mSelectedRatio);
-                    msg = out.isEmpty() ? "已保存比例（需 Root 实时生效）" : out;
+                    String out = PrivilegedShell.execScript(this, "--apply-ratio " + mSelectedRatio);
+                    msg = out.isEmpty() ? "已保存比例（需 Root/Shizuku 实时生效）" : out;
                 } else {
                     msg = "已保存投屏比例：" + ("native".equals(mSelectedRatio) ? "原生比例" : mSelectedRatio) + "（投屏时生效）";
                 }
@@ -1071,10 +1110,10 @@ public class MainActivity extends Activity {
             if (applyNavNow) {
                 if (extLive) {
                     if ("threebutton".equals(mSelectedNavMode)) {
-                        String out = runSu(DAEMON_SCRIPT + " --nav-threebutton");
+                        String out = PrivilegedShell.execScript(this, "--nav-threebutton");
                         if (!out.isEmpty()) msg = out;
                     } else if ("gestural".equals(mSelectedNavMode)) {
-                        String out = runSu(DAEMON_SCRIPT + " --nav-gestural");
+                        String out = PrivilegedShell.execScript(this, "--nav-gestural");
                         if (!out.isEmpty()) msg = out;
                     }
                 } else {
@@ -1083,12 +1122,12 @@ public class MainActivity extends Activity {
                     msg = "已保存投屏时导航模式：" + navName + "（投屏时生效；现在切换请点下方按钮）";
                 }
             }
-            if (applyBlackscreenNow) {
+            if (applyBlackscreenNow && mBackend == PrivilegedShell.Backend.ROOT) {
                 if (enabled && !dryRun && HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode)) {
-                    String out = runSu(DAEMON_SCRIPT + " --blackscreen-start " + mBlackTimeoutSec);
+                    String out = PrivilegedShell.execScript(this, "--blackscreen-start " + mBlackTimeoutSec);
                     msg = out.isEmpty() ? "已保存；请授权 Root 以启用黑屏投屏" : out;
                 } else {
-                    String out = runSu(DAEMON_SCRIPT + " --blackscreen-stop");
+                    String out = PrivilegedShell.execScript(this, "--blackscreen-stop");
                     if (!out.isEmpty()) msg = out;
                 }
             }
@@ -1122,16 +1161,21 @@ public class MainActivity extends Activity {
         final boolean extPresent = hasLogicalExt;
 
         mRootExec.execute(() -> {
-            String uidOut = runSu("id");
-            boolean hasRoot = uidOut.contains("uid=0");
-            String daemonVer = hasRoot ? runSu("[ -x " + DAEMON_SCRIPT + " ] && " + DAEMON_SCRIPT + " --version 2>/dev/null") : "";
-            boolean grabReady = hasRoot && !runSu("[ -x " + GRAB_BIN + " ] && echo OK").isEmpty();
+            final PrivilegedShell.Backend backend = PrivilegedShell.detectBackend(this);
+            final boolean hasRoot = (backend == PrivilegedShell.Backend.ROOT);
+            final boolean hasShizuku = (backend == PrivilegedShell.Backend.SHIZUKU);
+            final boolean hasPriv = hasRoot || hasShizuku;
+            final boolean shizukuAlive = !hasPriv && PrivilegedShell.isShizukuBinderAlive();
+
+            String daemonVer = hasRoot ? PrivilegedShell.execSu("[ -x " + DAEMON_SCRIPT + " ] && " + DAEMON_SCRIPT + " --version 2>/dev/null")
+                    : (hasShizuku ? PrivilegedShell.execScript(this, "--version") : "");
+            boolean grabReady = hasRoot && !PrivilegedShell.execSu("[ -x " + GRAB_BIN + " ] && echo OK").isEmpty();
             boolean needDeploy = hasRoot && (!APP_VERSION.equals(daemonVer.trim()) || !grabReady);
 
-            String hwc = hasRoot ? runSu(DAEMON_SCRIPT + " --status") : "";
-            String castRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --cast-status") : "";
-            String hzRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --list-hz") : "";
-            String navRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --nav-status") : "";
+            String hwc = hasPriv ? PrivilegedShell.execScript(this, "--status") : "";
+            String castRaw = hasPriv ? PrivilegedShell.execScript(this, "--cast-status") : "";
+            String hzRaw = hasPriv ? PrivilegedShell.execScript(this, "--list-hz") : "";
+            String navRaw = hasPriv ? PrivilegedShell.execScript(this, "--nav-status") : "";
 
             String parsedCastState = extractGroup(castRaw, "CAST_STATE=([a-z]+)");
             if (parsedCastState.isEmpty()) {
@@ -1144,11 +1188,26 @@ public class MainActivity extends Activity {
             final String liveNav = extractGroup(navRaw, "NAV_STATE=([a-z]+)");
 
             runOnUiThread(() -> {
+                mBackend = backend;
                 mCastState = castState;
                 mExtConnectedNow = "active".equals(castState) || extPresent;
                 mLiveNavState = liveNav;
                 updateCastButtonStyles();
                 updateLiveNavButtons();
+
+                if (hasShizuku) {
+                    try {
+                        startForegroundService(new Intent(this, CastMonitorService.class));
+                    } catch (Throwable ignored) {
+                    }
+                    if (HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode)) {
+                        mSelectedMode = HookConfig.MODE_MIRROR;
+                        updateModeCardStyles();
+                    }
+                    mModeBlackCard.setText("黑屏投屏（需 Root 权限）\n免 Root 模式下不支持物理熄灭背光");
+                } else {
+                    mModeBlackCard.setText("黑屏投屏（防误触唤醒）\n熄灭内屏省电 · 摸屏即亮");
+                }
 
                 mDeployBanner.setVisibility(needDeploy ? View.VISIBLE : View.GONE);
                 if (needDeploy) {
@@ -1164,11 +1223,19 @@ public class MainActivity extends Activity {
                 }
 
                 if (hasRoot) {
-                    mBadgeRoot.setText("● Root 就绪");
+                    mBadgeRoot.setText("● Root 完整模式");
                     mBadgeRoot.setTextColor(cGreen);
                     mBadgeRoot.setBackground(roundedBox(cGreenSoft, 0, dp(20)));
+                } else if (hasShizuku) {
+                    mBadgeRoot.setText("● Shizuku 免 Root 模式");
+                    mBadgeRoot.setTextColor(cAccent);
+                    mBadgeRoot.setBackground(roundedBox(cAccentSoft, 0, dp(20)));
+                } else if (shizukuAlive) {
+                    mBadgeRoot.setText("● 点击授权 Shizuku");
+                    mBadgeRoot.setTextColor(cAmber);
+                    mBadgeRoot.setBackground(roundedBox(cAmberSoft, cAmber, dp(20)));
                 } else {
-                    mBadgeRoot.setText("● 需授权 Root");
+                    mBadgeRoot.setText("● 需 Root 或 Shizuku");
                     mBadgeRoot.setTextColor(cAmber);
                     mBadgeRoot.setBackground(roundedBox(cAmberSoft, 0, dp(20)));
                 }
@@ -1176,7 +1243,8 @@ public class MainActivity extends Activity {
                 String hwRes = extractGroup(hwc, "Display WxH:\\s*([0-9]+x[0-9]+)");
                 String hwFps = extractGroup(hwc, "cur:([0-9]+)");
                 String hwCfg = extractGroup(hwc, "active config index:\\s*([0-9]+)");
-                String innerLabel = HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode) ? "平板内屏 [黑屏待唤醒]" : "平板内屏 [亮屏]";
+                String innerLabel = (hasRoot && HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode))
+                        ? "平板内屏 [黑屏待唤醒]" : "平板内屏 [亮屏]";
 
                 if ("standby".equals(castState)) {
                     mHeroFpsView.setText("已插线 · 未开启投屏");
@@ -1199,10 +1267,10 @@ public class MainActivity extends Activity {
                     mHeroTopoBadge.setText("平板内屏 [原生模式]  ·  未连接外接屏");
                     mHeroTopoBadge.setTextColor(cTextSecondary);
                     mHeroTopoBadge.setBackground(roundedBox(cSurfaceAlt, 0, dp(14)));
-                } else if (!hasRoot) {
-                    mHeroFpsView.setText("外接屏已接入（需 Root）");
+                } else if (!hasPriv) {
+                    mHeroFpsView.setText("外接屏已接入（需权限）");
                     mHeroFpsView.setTextColor(cAmber);
-                    mHeroSubView.setText("请在 Root 管理器中授予 ColorCast Root 权限");
+                    mHeroSubView.setText("请授予 Root 权限，或启动 Shizuku 后点击上方「授权 Shizuku」标签");
                 } else {
                     mHeroFpsView.setText("外接屏已接入");
                     mHeroFpsView.setTextColor(cAccent);
@@ -1211,14 +1279,17 @@ public class MainActivity extends Activity {
 
                 StringBuilder diag = new StringBuilder();
                 diag.append("ColorCast v").append(APP_VERSION)
-                        .append(" | daemon=").append(daemonVer.isEmpty() ? "missing" : daemonVer)
+                        .append(" | backend=").append(backend.name())
+                        .append(" | script=").append(daemonVer.isEmpty() ? "missing" : daemonVer)
                         .append(" | cast=").append(castState)
                         .append(" | nav=").append(liveNav.isEmpty() ? "unknown" : liveNav)
                         .append("\n\n").append(logicalInfo);
                 if (!hwc.isEmpty()) {
                     diag.append("\n\n[Composer3 硬件实测]\n").append(hwc);
                 }
-                diag.append("\n\n应急熔断: su -c \"setprop debug.fhaz.ext_hook disabled\"");
+                if (hasRoot) {
+                    diag.append("\n\n应急熔断: su -c \"setprop debug.fhaz.ext_hook disabled\"");
+                }
                 mLastDiagRaw = diag.toString();
                 mDiagText.setText(mLastDiagRaw);
             });
@@ -1248,20 +1319,7 @@ public class MainActivity extends Activity {
     }
 
     private String runSu(String cmd) {
-        try {
-            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
-            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
-            StringBuilder out = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) {
-                if (out.length() > 0) out.append('\n');
-                out.append(line);
-            }
-            p.waitFor();
-            return out.toString().trim();
-        } catch (Throwable t) {
-            return "";
-        }
+        return PrivilegedShell.execSu(cmd);
     }
 
     private void haptic(View v) {

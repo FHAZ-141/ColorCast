@@ -1,15 +1,16 @@
 # ColorCast
 
-面向 **ColorOS 16 / Android 16 高通骁龙设备** 的纯用户态有线外接屏增强工具（`v1.0.0`）。  
+面向 **ColorOS 16 / Android 16 高通骁龙设备** 的纯用户态有线外接屏增强工具（`v1.1.0`，**支持 Shizuku 免 Root + Root 双模自动切换**）。  
 解决有线投屏强制镜像黑边、HDMI/DP 外接刷新率被系统锁死 60Hz、系统插线弹窗关闭后无法二次开关投屏，以及 16:9 覆盖下导航手势冲突等痛点。
 
-> **安全边界**：全程仅运行在 `/data/adb/` 用户态与 `system_server` 内存 Hook，**绝不修改 `boot` / `init_boot` / `system` / `vendor` 分区**。
+> **安全边界**：全程仅运行在用户态，**绝不修改 `boot` / `init_boot` / `system` / `vendor` 分区**。未 Root 设备通过 **Shizuku（无线调试）** 即可解锁 144/180Hz 硬件高刷、应用内投屏开关、自适应比例与导航联动！
 
 ---
 
-## 核心能力（v1.0.0）
-1. **单 APK 开箱即用（内置后台守护一键部署）**：
-   - APK 内置 `ext_display_16x9.sh` 与静态编译 ARM64 `touch_wake_grab`，打开 **ColorCast** 授权 Root 后，顶部横幅一键完成 `/data/adb/service.d/` 部署与重启，无需手动 `adb push`。
+## 核心能力（v1.1.0）
+1. **Shizuku 免 Root + Root 双模自动适配**：
+   - **Shizuku 免 Root 模式**：无需解锁 Bootloader 或刷入 Root，授权 Shizuku 后自动释放控制脚本并启动轻量前台监听服务（零轮询），开箱即享 **144/180Hz 高通硬件秒切 + 应用内投屏开关 + 动态比例（16:9/16:10/21:9）+ ColorOS 16 导航联动**。
+   - **Root 完整模式**：支持所有能力，并额外提供 **单 APK 一键部署 `/data/adb/service.d/` 开机守护** 与 **黑屏投屏（物理熄屏 + 内核 `EVIOCGRAB` 防误触唤醒）**。
 2. **应用内随时开关有线投屏（保留系统原生插线弹窗）**：
    - 完全保留 ColorOS 插线时的「投屏 / 不投屏」原生弹窗；选「不投屏」绝不误改平板比例。
    - 插线后随时可在顶部卡片一键 **「开启投屏 / 关闭投屏」**（`cmd display enable-display / disable-display`），无需反复拔插线，并支持 `DisplayListener` 插拔自动刷新状态。
@@ -41,7 +42,14 @@
 ---
 
 ## 快速开始
-1. 从 [releases/ColorCast-v1.0.0-debug.apk](releases/ColorCast-v1.0.0-debug.apk) 安装 **ColorCast**；
+
+### 方式一：免 Root（Shizuku 无线调试，推荐大多数用户）
+1. 安装并启动 [Shizuku](https://shizuku.rikka.app/)（通过系统开发者选项「无线调试」激活）；
+2. 从 [releases/ColorCast-v1.1.0-debug.apk](releases/ColorCast-v1.1.0-debug.apk) 安装 **ColorCast**；
+3. 打开 **ColorCast**，点击顶部 **「点击授权 Shizuku」** 授权后即可直接使用 144/180Hz 硬件切档、投屏开关、比例切换与导航联动。
+
+### 方式二：Root 完整模式（解锁黑屏物理熄屏防误触 + 开机自启）
+1. 从 [releases/ColorCast-v1.1.0-debug.apk](releases/ColorCast-v1.1.0-debug.apk) 安装 **ColorCast**；
 2. （可选）在 LSPosed / Vector Canary 中启用 **ColorCast**，作用域**仅勾选 `系统框架 (system)`**，重启设备生效；
 3. 打开 **ColorCast**，在 Root 管理器（KernelSU / Magisk）中授予 Root 权限，点击顶部 **「一键部署」** 即可自动安装并启动后台守护。
 
@@ -124,7 +132,7 @@ su -c "/data/adb/service.d/ext_display_16x9.sh --status"
 ├── scripts/touch_wake_grab                   # 静态编译 ARM64 可执行文件
 ├── docs/step2-hook-spec.md                   # ColorOS 16 services.jar 反编译与 Hook 点规格书
 ├── .github/workflows/build.yml               # GitHub Actions 自动编译工作流
-└── releases/ColorCast-v1.0.0-debug.apk       # 预编译安装包
+└── releases/ColorCast-v1.1.0-debug.apk       # 预编译安装包
 ```
 
 ## License

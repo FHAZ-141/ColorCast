@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ColorCast</string>
-    <string name="xposed_desc">ColorCast：ColorOS 16 / Android 16 有线外接屏增强（动态高刷解锁、应用内投屏开关、自适应比例、黑屏防误触唤醒与导航联动）</string>
+    <string name="xposed_desc">ColorCast：ColorOS 16 / Android 16 有线外接屏增强（支持 Shizuku 免 Root 与 Root 双模：高刷解锁、投屏开关、自适应比例、导航联动与黑屏防误触）</string>
 </resources>
