@@ -1,10 +1,8 @@
 #!/system/bin/sh
-# OnePlus Pad 2 Pro (OPD2413 / ColorOS 16) External Display Controller Daemon
+# ColorOS 16 / Android 16 External Display Controller Daemon (Qualcomm Snapdragon)
 # Location: /data/adb/service.d/ext_display_16x9.sh (chmod 755, LF line endings)
-# Safety: Pure userspace runtime control; never touches boot_a/init_boot_a/system/vendor.
+# Safety: Pure userspace runtime control; never modifies boot/system/vendor partitions.
 
-TARGET_SIZE="1908x3392"
-TARGET_DENSITY="400"
 RELOAD_LAUNCHER=1
 POLL_INTERVAL=2
 DRM_STATUS="/sys/class/drm/card0-DP-1/status"
@@ -205,6 +203,54 @@ print_hwc_status() {
     '
 }
 
+list_ext_hz() {
+    dumpsys SurfaceFlinger --scheduler 2>/dev/null | awk '
+        /^Follower Display / { in_ext=1; next }
+        in_ext && /^    displayManagerPolicy=/ { in_ext=0 }
+        in_ext && /hwcId=/ {
+            w=0; h=0; fps=0;
+            if (match($0, /resolution=[0-9]+x[0-9]+/)) {
+                res = substr($0, RSTART+11, RLENGTH-11);
+                split(res, wh, "x");
+                w = wh[1] + 0; h = wh[2] + 0;
+            }
+            if (match($0, /vsyncRate=[0-9.]+/)) {
+                fps = int(substr($0, RSTART+10, RLENGTH-10) + 0.5);
+            }
+            if (w > 0 && h > 0 && fps > 0) {
+                px = w * h;
+                pxs[n] = px; fpss[n] = fps;
+                if (px > max_px) { max_px = px; max_res = res; }
+                n++;
+            }
+        }
+        END {
+            m = 0;
+            for (i = 0; i < n; i++) {
+                if (pxs[i] != max_px) continue;
+                if (!seen[fpss[i]]++) {
+                    vals[m++] = fpss[i];
+                }
+            }
+            for (i = 0; i < m; i++) {
+                for (j = i + 1; j < m; j++) {
+                    if (vals[i] > vals[j]) {
+                        t = vals[i]; vals[i] = vals[j]; vals[j] = t;
+                    }
+                }
+            }
+            out = "";
+            for (i = 0; i < m; i++) {
+                out = (out == "" ? vals[i] : out "," vals[i]);
+            }
+            if (out != "") {
+                print "MAX_RES=" max_res;
+                print "AVAILABLE_HZ=" out;
+            }
+        }
+    '
+}
+
 set_nav_threebutton() {
     settings put --user 0 secure hide_navigationbar_enable 0 >/dev/null 2>&1
     settings put --user 0 secure navigation_mode 0 >/dev/null 2>&1
@@ -241,43 +287,80 @@ set_nav_gestural() {
     fi
 }
 
+compute_ratio_size() {
+    num="$1"
+    den="$2"
+    phys="$(wm size 2>/dev/null | sed -n 's/^Physical size:[[:space:]]*\([0-9]*x[0-9]*\).*/\1/p' | head -n 1)"
+    pw="${phys%x*}"
+    ph="${phys#*x}"
+    if [ -z "$pw" ] || [ -z "$ph" ] || [ "$pw" -le 0 ] 2>/dev/null || [ "$ph" -le 0 ] 2>/dev/null; then
+        return 1
+    fi
+    if [ "$pw" -le "$ph" ]; then
+        # Portrait-native panel: keep height (long edge), crop width to den/num
+        nw=$(( (ph * den / num) / 2 * 2 ))
+        [ "$nw" -gt "$pw" ] && nw="$pw"
+        echo "${nw}x${ph}"
+    else
+        # Landscape-native panel: keep width (long edge), crop height to den/num
+        nh=$(( (pw * den / num) / 2 * 2 ))
+        [ "$nh" -gt "$ph" ] && nh="$ph"
+        echo "${pw}x${nh}"
+    fi
+}
+
+compute_scaled_density() {
+    pct="$1"
+    pdpi="$(wm density 2>/dev/null | sed -n 's/^Physical density:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+    if [ -z "$pdpi" ] || [ "$pdpi" -le 0 ] 2>/dev/null; then
+        return 1
+    fi
+    echo $(( pdpi * pct / 100 ))
+}
+
 apply_aspect_ratio() {
     ratio="$1"
     [ -z "$ratio" ] && ratio="16:9"
     case "$ratio" in
         16:9)
-            wm size 1908x3392 >/dev/null 2>&1
-            wm density 400 >/dev/null 2>&1
+            sz="$(compute_ratio_size 16 9)"
+            dpi="$(compute_scaled_density 95)"
+            [ -n "$sz" ] && wm size "$sz" >/dev/null 2>&1
+            [ -n "$dpi" ] && wm density "$dpi" >/dev/null 2>&1
             [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
-            log "RATIO -> applied 16:9 (1908x3392, dpi 400)"
-            echo "OK: 已切换为 16:9（1908×3392）"
+            log "RATIO -> applied 16:9 ($sz, dpi $dpi)"
+            echo "OK: 已切换为 16:9（${sz}）"
             ;;
         16:10)
-            wm size 2120x3392 >/dev/null 2>&1
-            wm density 400 >/dev/null 2>&1
+            sz="$(compute_ratio_size 16 10)"
+            dpi="$(compute_scaled_density 95)"
+            [ -n "$sz" ] && wm size "$sz" >/dev/null 2>&1
+            [ -n "$dpi" ] && wm density "$dpi" >/dev/null 2>&1
             [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
-            log "RATIO -> applied 16:10 (2120x3392, dpi 400)"
-            echo "OK: 已切换为 16:10（2120×3392）"
+            log "RATIO -> applied 16:10 ($sz, dpi $dpi)"
+            echo "OK: 已切换为 16:10（${sz}）"
             ;;
         21:9)
-            wm size 1454x3392 >/dev/null 2>&1
-            wm density 360 >/dev/null 2>&1
+            sz="$(compute_ratio_size 21 9)"
+            dpi="$(compute_scaled_density 85)"
+            [ -n "$sz" ] && wm size "$sz" >/dev/null 2>&1
+            [ -n "$dpi" ] && wm density "$dpi" >/dev/null 2>&1
             [ "$RELOAD_LAUNCHER" = "1" ] && am force-stop com.android.launcher >/dev/null 2>&1
-            log "RATIO -> applied 21:9 (1454x3392, dpi 360)"
-            echo "OK: 已切换为 21:9（1454×3392）"
+            log "RATIO -> applied 21:9 ($sz, dpi $dpi)"
+            echo "OK: 已切换为 21:9（${sz}）"
             ;;
-        native|7:5|reset)
+        native|reset)
             if wm size 2>/dev/null | grep -q "Override size"; then
                 wm size reset >/dev/null 2>&1
                 wm density reset >/dev/null 2>&1
             fi
-            log "RATIO -> native 7:5 (2400x3392)"
-            echo "OK: 已恢复原生 7:5 比例"
+            log "RATIO -> restored native display ratio"
+            echo "OK: 已恢复屏幕原生比例"
             ;;
         *)
-            wm size "$TARGET_SIZE" >/dev/null 2>&1
-            wm density "$TARGET_DENSITY" >/dev/null 2>&1
-            log "RATIO -> fallback 16:9 ($TARGET_SIZE)"
+            sz="$(compute_ratio_size 16 9)"
+            [ -n "$sz" ] && wm size "$sz" >/dev/null 2>&1
+            log "RATIO -> fallback 16:9 ($sz)"
             echo "OK: 已切换为 16:9"
             ;;
     esac
@@ -358,6 +441,10 @@ case "$1" in
     --apply-hz)
         apply_hwc_hz "$2"
         exit $?
+        ;;
+    --list-hz)
+        list_ext_hz
+        exit 0
         ;;
     --apply-ratio)
         apply_aspect_ratio "$2"
@@ -484,7 +571,7 @@ restore_native() {
     if wm size 2>/dev/null | grep -q "Override size"; then
         wm size reset >/dev/null 2>&1
         wm density reset >/dev/null 2>&1
-        log "Restored native wm size & density (7:5)"
+        log "Restored native wm size & density"
     fi
     if [ "$CFG_NAV_SWITCH_ON_EXIT" = "1" ]; then
         sleep 0.5
@@ -502,7 +589,7 @@ on_ext_connected() {
     read_hook_config
     if [ "$CFG_ENABLED" = "1" ] && [ "$CFG_DRYRUN" = "0" ] && [ "$CFG_MODE" = "extended" ]; then
         restore_native
-        log "EXT CONNECTED (extended) -> kept tablet native 7:5"
+        log "EXT CONNECTED (extended) -> kept tablet native ratio"
     else
         apply_16x9
         if [ "$CFG_NAV_MODE" = "threebutton" ]; then

@@ -21,6 +21,8 @@ import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -47,7 +49,7 @@ public class MainActivity extends Activity {
 
     // State
     private String mSelectedMode = HookConfig.MODE_MIRROR;
-    private int mSelectedHz = 144;
+    private int mSelectedHz = 999;
     private int mBlackTimeoutSec = 8;
     private String mSelectedRatio = "16:9";
     private String mSelectedNavMode = "threebutton";
@@ -63,11 +65,13 @@ public class MainActivity extends Activity {
     private String mCastState = "unplugged";
     private TextView mModeMirrorCard;
     private TextView mModeBlackCard;
-    private final int[] mHzValues = {0, 60, 120, 144, 999};
-    private final String[] mHzLabels = {"自动", "60Hz", "120Hz", "144Hz", "最高"};
-    private TextView[] mHzChips;
+    private TextView mHzDescView;
+    private LinearLayout mHzChipContainer;
+    private final List<Integer> mDynamicHzValues = new ArrayList<>();
+    private final List<TextView> mDynamicHzChips = new ArrayList<>();
+    private String mLastHzSignature = "";
     private final String[] mRatioValues = {"16:9", "16:10", "21:9", "native"};
-    private final String[] mRatioLabels = {"16:9\n1908×3392", "16:10\n2120×3392", "21:9\n1454×3392", "原生 7:5\n不修改比例"};
+    private final String[] mRatioLabels = {"16:9\n主流宽屏", "16:10\n便携/办公屏", "21:9\n带鱼屏", "原生比例\n不修改比例"};
     private TextView[] mRatioChips;
     private final String[] mNavValues = {"keep", "threebutton", "gestural"};
     private final String[] mNavLabels = {"保持当前", "虚拟三键", "全面屏手势"};
@@ -132,7 +136,7 @@ public class MainActivity extends Activity {
         mPrefs = openPrefs();
         String saved = mPrefs.getString("mode", HookConfig.MODE_MIRROR);
         mSelectedMode = HookConfig.MODE_BLACKSCREEN.equals(saved) ? HookConfig.MODE_BLACKSCREEN : HookConfig.MODE_MIRROR;
-        mSelectedHz = mPrefs.getInt("refresh_rate", 144);
+        mSelectedHz = mPrefs.getInt("refresh_rate", 999);
         mBlackTimeoutSec = mPrefs.getInt("black_timeout", 8);
         mSelectedRatio = mPrefs.getString("aspect_ratio", "16:9");
         String defaultNav = mPrefs.getBoolean("auto_nav_fix", true) ? "threebutton" : "keep";
@@ -166,7 +170,7 @@ public class MainActivity extends Activity {
         title.setTextColor(cTextPrimary);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         TextView subtitle = new TextView(this);
-        subtitle.setText("OnePlus Pad 2 Pro · ColorOS 16 · v1.6.0 平板控制台");
+        subtitle.setText("ColorOS 16 / Android 16 · v1.7.0 通用外接屏控制台");
         subtitle.setTextSize(13);
         subtitle.setTextColor(cTextSecondary);
         titleCol.addView(title);
@@ -397,7 +401,7 @@ public class MainActivity extends Activity {
     private LinearLayout buildRatioCard() {
         LinearLayout card = makeCard();
         TextView title = new TextView(this);
-        title.setText("投屏画面比例（点击实时生效，退出投屏自动还原 7:5）");
+        title.setText("投屏画面比例（点击实时生效，退出投屏自动还原原生比例）");
         title.setTextSize(15);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(cTextPrimary);
@@ -440,43 +444,95 @@ public class MainActivity extends Activity {
     private LinearLayout buildHzCard() {
         LinearLayout hzCard = makeCard();
         TextView hzTitle = new TextView(this);
-        hzTitle.setText("外接屏刷新率（点击 0.2s 硬件秒切，无需重插）");
+        hzTitle.setText("外接屏刷新率（自动读取当前显示器支持档位）");
         hzTitle.setTextSize(15);
         hzTitle.setTypeface(Typeface.DEFAULT_BOLD);
         hzTitle.setTextColor(cTextPrimary);
         hzCard.addView(hzTitle);
 
-        TextView hzDesc = new TextView(this);
-        hzDesc.setText("ULT-unite HDMI 2.0 扩展坞最高 144Hz · C-to-DP 1.4 直连最高 180Hz");
-        hzDesc.setTextSize(12);
-        hzDesc.setTextColor(cTextSecondary);
-        hzDesc.setPadding(0, dp(3), 0, dp(14));
-        hzCard.addView(hzDesc);
+        mHzDescView = new TextView(this);
+        mHzDescView.setText("接入显示器并开启投屏后，将自动读取当前显示器支持的所有刷新率档位");
+        mHzDescView.setTextSize(12);
+        mHzDescView.setTextColor(cTextSecondary);
+        mHzDescView.setPadding(0, dp(3), 0, dp(14));
+        hzCard.addView(mHzDescView);
 
-        LinearLayout chipRow = new LinearLayout(this);
-        chipRow.setOrientation(LinearLayout.HORIZONTAL);
-        mHzChips = new TextView[mHzValues.length];
-        for (int i = 0; i < mHzValues.length; i++) {
-            final int hzVal = mHzValues[i];
-            TextView chip = new TextView(this);
-            chip.setText(mHzLabels[i]);
-            chip.setTextSize(14);
-            chip.setTypeface(Typeface.DEFAULT_BOLD);
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(dp(6), dp(14), dp(6), dp(14));
-            chip.setOnClickListener(v -> {
-                mSelectedHz = hzVal;
-                updateHzChipStyles();
-                saveConfig(true, false, false, false);
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = dp(8);
-            chipRow.addView(chip, lp);
-            mHzChips[i] = chip;
-        }
-        hzCard.addView(chipRow);
-        updateHzChipStyles();
+        mHzChipContainer = new LinearLayout(this);
+        mHzChipContainer.setOrientation(LinearLayout.VERTICAL);
+        hzCard.addView(mHzChipContainer);
+        rebuildHzChips(new int[0], "");
         return hzCard;
+    }
+
+    private void rebuildHzChips(int[] availableHz, String maxRes) {
+        StringBuilder sig = new StringBuilder();
+        sig.append(maxRes).append('|');
+        for (int h : availableHz) sig.append(h).append(',');
+        String newSig = sig.toString();
+        if (newSig.equals(mLastHzSignature) && !mDynamicHzChips.isEmpty()) {
+            updateHzChipStyles();
+            return;
+        }
+        mLastHzSignature = newSig;
+
+        if (availableHz.length > 0) {
+            mHzDescView.setText("当前外接屏" + (maxRes.isEmpty() ? "" : "（" + maxRes + "）")
+                    + "实测支持以下档位，点击 0.2s 硬件秒切（无需重插）");
+        } else {
+            mHzDescView.setText("接入显示器并开启投屏后，将自动读取当前显示器支持的所有刷新率档位");
+        }
+
+        mHzChipContainer.removeAllViews();
+        mDynamicHzValues.clear();
+        mDynamicHzChips.clear();
+
+        List<Integer> vals = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        vals.add(0);
+        labels.add("自动");
+        for (int h : availableHz) {
+            vals.add(h);
+            labels.add(h + "Hz");
+        }
+        vals.add(999);
+        labels.add("最高");
+
+        int total = vals.size();
+        int perRow = (total <= 5) ? total : 4;
+        for (int start = 0; start < total; start += perRow) {
+            int end = Math.min(start + perRow, total);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            if (start > 0) {
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rlp.topMargin = dp(8);
+                mHzChipContainer.addView(row, rlp);
+            } else {
+                mHzChipContainer.addView(row, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+            for (int i = start; i < end; i++) {
+                final int hzVal = vals.get(i);
+                TextView chip = new TextView(this);
+                chip.setText(labels.get(i));
+                chip.setTextSize(14);
+                chip.setTypeface(Typeface.DEFAULT_BOLD);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(6), dp(13), dp(6), dp(13));
+                chip.setOnClickListener(v -> {
+                    mSelectedHz = hzVal;
+                    updateHzChipStyles();
+                    saveConfig(true, false, false, false);
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                if (i > start) lp.leftMargin = dp(8);
+                row.addView(chip, lp);
+                mDynamicHzValues.add(hzVal);
+                mDynamicHzChips.add(chip);
+            }
+        }
+        updateHzChipStyles();
     }
 
     private LinearLayout buildModeCard() {
@@ -632,10 +688,11 @@ public class MainActivity extends Activity {
     }
 
     private void updateHzChipStyles() {
-        for (int i = 0; i < mHzValues.length; i++) {
-            boolean active = (mHzValues[i] == mSelectedHz);
-            mHzChips[i].setTextColor(active ? Color.WHITE : cTextPrimary);
-            mHzChips[i].setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(12)));
+        for (int i = 0; i < mDynamicHzValues.size(); i++) {
+            boolean active = (mDynamicHzValues.get(i) == mSelectedHz);
+            TextView chip = mDynamicHzChips.get(i);
+            chip.setTextColor(active ? Color.WHITE : cTextPrimary);
+            chip.setBackground(roundedBox(active ? cAccent : cSurfaceAlt, active ? cAccent : cCardBorder, dp(12)));
         }
     }
 
@@ -722,7 +779,7 @@ public class MainActivity extends Activity {
                     String out = runSu(DAEMON_SCRIPT + " --apply-ratio " + mSelectedRatio);
                     msg = out.isEmpty() ? "已保存比例（需 Root 实时生效）" : out;
                 } else {
-                    msg = "已保存投屏比例：" + ("native".equals(mSelectedRatio) ? "原生 7:5" : mSelectedRatio) + "（投屏时生效）";
+                    msg = "已保存投屏比例：" + ("native".equals(mSelectedRatio) ? "原生比例" : mSelectedRatio) + "（投屏时生效）";
                 }
             }
             if (applyNavNow) {
@@ -751,7 +808,7 @@ public class MainActivity extends Activity {
             }
             final String finalMsg = msg != null ? msg
                     : ("已保存：" + (HookConfig.MODE_BLACKSCREEN.equals(mSelectedMode) ? "黑屏投屏" : "亮屏镜像")
-                    + " / " + ("native".equals(mSelectedRatio) ? "原生7:5" : mSelectedRatio)
+                    + " / " + ("native".equals(mSelectedRatio) ? "原生比例" : mSelectedRatio)
                     + " / " + (mSelectedHz == 0 ? "自动" : (mSelectedHz >= 900 ? "最高" : mSelectedHz + "Hz")));
             runOnUiThread(() -> {
                 Toast.makeText(this, finalMsg, Toast.LENGTH_SHORT).show();
@@ -785,16 +842,25 @@ public class MainActivity extends Activity {
             boolean hasRoot = uidOut.contains("uid=0");
             String hwc = hasRoot ? runSu(DAEMON_SCRIPT + " --status") : "";
             String castRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --cast-status") : "";
+            String hzRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --list-hz") : "";
             String parsedCastState = extractGroup(castRaw, "CAST_STATE=([a-z]+)");
             if (parsedCastState.isEmpty()) {
                 parsedCastState = extPresent ? "active" : "unplugged";
             }
             final String castState = parsedCastState;
+            final String maxRes = extractGroup(hzRaw, "MAX_RES=([0-9]+x[0-9]+)");
+            final String availStr = extractGroup(hzRaw, "AVAILABLE_HZ=([0-9,]+)");
+            final int[] availHz = parseIntList(availStr);
 
             runOnUiThread(() -> {
                 mCastState = castState;
                 mExtConnectedNow = "active".equals(castState) || extPresent;
                 updateCastButtonStyles();
+                if ("active".equals(castState)) {
+                    rebuildHzChips(availHz, maxRes);
+                } else {
+                    rebuildHzChips(new int[0], "");
+                }
 
                 if (hasRoot) {
                     mBadgeRoot.setText("● Root 权限就绪");
@@ -841,6 +907,22 @@ public class MainActivity extends Activity {
                 mDiagText.setText(diag.toString());
             });
         }).start();
+    }
+
+    private int[] parseIntList(String csv) {
+        if (csv == null || csv.isEmpty()) return new int[0];
+        String[] parts = csv.split(",");
+        List<Integer> list = new ArrayList<>();
+        for (String p : parts) {
+            try {
+                int v = Integer.parseInt(p.trim());
+                if (v > 0) list.add(v);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        int[] out = new int[list.size()];
+        for (int i = 0; i < list.size(); i++) out[i] = list.get(i);
+        return out;
     }
 
     private String extractGroup(String text, String regex) {

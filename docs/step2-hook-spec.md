@@ -1,4 +1,4 @@
-# Step 2: ColorOS 16 (OPD2413_16.0.8.300) 有线投屏反编译与精准 Hook 点规格书
+# Step 2: ColorOS 16 (Android 16) 有线投屏反编译与精准 Hook 点规格书
 
 > 生成时间：2026-12-29
 > 反编译目标：`services.jar`（38.37 MiB）与 `oplus-services.jar`（26.35 MiB）
@@ -6,11 +6,11 @@
 
 ---
 
-## 一、定位点 A：外接屏刷新率控制（解锁 ULT-unite 扩展坞 60 / 120 / 144Hz）
+## 一、定位点 A：外接屏刷新率控制（解锁 HDMI/DP 外接屏高刷）
 
 ### 1. 根因代码链（已源码核实）
 1. **`LocalDisplayAdapter$LocalDisplayDevice.updateDisplayPropertiesLocked`**（`LocalDisplayAdapter.java:377-409`）：
-   - 热插拔初始化时，`mDefaultModeId = activeRecord.mMode.getModeId()`，直接沿用 SurfaceFlinger 上报的 EDID 首选模式（ULT-unite 扩展坞为 `modeId=58`，即 2560×1440@60Hz）。
+   - 热插拔初始化时，`mDefaultModeId = activeRecord.mMode.getModeId()`，直接沿用 SurfaceFlinger 上报的 EDID 首选模式（多数 HDMI 扩展坞默认上报 60Hz）。
    - `getPreferredModeId()`（`LocalDisplayAdapter.java:422-427`）优先返回 `mUserPreferredModeId`，否则返回 `mDefaultModeId`。
    - `getDisplayDeviceInfoLocked()`（`LocalDisplayAdapter.java:592-593`）写入 `mInfo.defaultModeId = getPreferredModeId()` 和 `mInfo.userPreferredModeId = this.mUserPreferredModeId`。
 2. **`DisplayModeDirector$DisplayObserver`**（`DisplayModeDirector.java:1116-1288`）：
@@ -38,7 +38,7 @@
 3. **`LogicalDisplay.validateCanHostTasksLocked(boolean canHostTasks)`**（`LogicalDisplay.java:597-609`）：
    - 若 `(mPrimaryDisplayDevice.getDisplayDeviceInfoLocked().flags & 128) != 0`，直接返回 `true` → `canHostTasks = true`。
 4. **`DisplayContent.isSystemDecorationsSupported()` & `isHomeSupported()`**（`DisplayContent.java:4610-4636`）：
-   - 当外接屏允许系统装饰时，`isHomeSupported()` 同步为 `true`，可在外接屏独立启动桌面（如 Taskbar）与自由窗口应用，平板内屏保持原生 7:5 分辨率不受任何影响。
+   - 当外接屏允许系统装饰时，`isHomeSupported()` 同步为 `true`，可在外接屏独立启动桌面（如 Taskbar）与自由窗口应用，平板内屏保持原生分辨率不受任何影响。
 5. **`DesktopModeHelper.shouldEnforceDeviceRestrictions()`**（`DesktopModeHelper.java:18-20`）：
    - 受 `persist.wm.debug.desktop_mode_enforce_device_restrictions` 控制，解除后可让系统判定设备支持 Android 16 桌面模式。
 

@@ -30,7 +30,7 @@
         android:fillColor="#FF38BDF8"
         android:pathData="M58,35 L48,47 L55,47 L53,55 L64,43 L57,43 Z" />
 
-    <!-- Tablet (bottom-left, 7:5 proportion, overlaid) -->
+    <!-- Tablet (bottom-left, overlaid) -->
     <path
         android:fillColor="#FF0F172A"
         android:strokeColor="#FF7DD3FC"

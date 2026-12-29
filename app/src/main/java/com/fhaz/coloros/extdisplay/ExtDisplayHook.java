@@ -10,7 +10,7 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * ColorOS 16 (OPD2413_16.0.8.300 / Android 16) External Display Controller.
+ * ColorOS 16 / Android 16 External Display Controller.
  * Scope: android (system_server) ONLY.
  *
  * Verified 0-arg Hook points (Step 2 decompilation of services.jar):
