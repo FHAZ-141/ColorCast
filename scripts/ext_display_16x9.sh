@@ -283,7 +283,78 @@ apply_aspect_ratio() {
     esac
 }
 
+get_ext_display_id_any() {
+    cmd display get-displays -c android.hardware.display.category.ALL_INCLUDING_DISABLED -i -t external 2>/dev/null | head -n 1 | tr -d ' \t\r\n'
+}
+
+get_ext_display_id_active() {
+    cmd display get-displays -i -t external 2>/dev/null | head -n 1 | tr -d ' \t\r\n'
+}
+
+print_cast_status() {
+    any_id="$(get_ext_display_id_any)"
+    act_id="$(get_ext_display_id_active)"
+    if [ -n "$act_id" ]; then
+        echo "CAST_STATE=active"
+        echo "EXT_ID=$act_id"
+    elif [ -n "$any_id" ]; then
+        echo "CAST_STATE=standby"
+        echo "EXT_ID=$any_id"
+    else
+        echo "CAST_STATE=unplugged"
+        echo "EXT_ID="
+    fi
+}
+
+cast_enable() {
+    id="$(get_ext_display_id_any)"
+    if [ -z "$id" ]; then
+        echo "ERR: 未检测到外接显示器物理连接，请先插线"
+        return 1
+    fi
+    cmd display enable-display "$id" >/dev/null 2>&1
+    rc=$?
+    log "CAST -> enable-display $id rc=$rc"
+    if [ "$rc" = "0" ]; then
+        echo "OK: 已开启外接屏投屏（Display #$id）"
+        return 0
+    else
+        echo "ERR: 开启投屏失败 (rc=$rc)"
+        return 1
+    fi
+}
+
+cast_disable() {
+    id="$(get_ext_display_id_any)"
+    if [ -z "$id" ]; then
+        echo "ERR: 未检测到外接显示器"
+        return 1
+    fi
+    cmd display disable-display "$id" >/dev/null 2>&1
+    rc=$?
+    log "CAST -> disable-display $id rc=$rc"
+    if [ "$rc" = "0" ]; then
+        echo "OK: 已关闭外接屏投屏（插线待机，可随时重开）"
+        return 0
+    else
+        echo "ERR: 关闭投屏失败 (rc=$rc)"
+        return 1
+    fi
+}
+
 case "$1" in
+    --cast-status)
+        print_cast_status
+        exit 0
+        ;;
+    --cast-enable)
+        cast_enable
+        exit $?
+        ;;
+    --cast-disable)
+        cast_disable
+        exit $?
+        ;;
     --apply-hz)
         apply_hwc_hz "$2"
         exit $?

@@ -58,6 +58,9 @@ public class MainActivity extends Activity {
     private TextView mHeroSubView;
     private TextView mBadgeModule;
     private TextView mBadgeRoot;
+    private TextView mBtnCastEnable;
+    private TextView mBtnCastDisable;
+    private String mCastState = "unplugged";
     private TextView mModeMirrorCard;
     private TextView mModeBlackCard;
     private final int[] mHzValues = {0, 60, 120, 144, 999};
@@ -163,7 +166,7 @@ public class MainActivity extends Activity {
         title.setTextColor(cTextPrimary);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         TextView subtitle = new TextView(this);
-        subtitle.setText("OnePlus Pad 2 Pro · ColorOS 16 · v1.5.0 平板控制台");
+        subtitle.setText("OnePlus Pad 2 Pro · ColorOS 16 · v1.6.0 平板控制台");
         subtitle.setTextSize(13);
         subtitle.setTextColor(cTextSecondary);
         titleCol.addView(title);
@@ -269,6 +272,30 @@ public class MainActivity extends Activity {
         badges.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
         badges.addView(mBadgeRoot);
         heroCard.addView(badges);
+
+        addSpacer(heroCard, 16);
+        TextView castLabel = new TextView(this);
+        castLabel.setText("有线投屏开关（保留系统插线弹窗，插线后随时可在此开关）");
+        castLabel.setTextSize(12);
+        castLabel.setTextColor(cTextSecondary);
+        castLabel.setPadding(0, 0, 0, dp(8));
+        heroCard.addView(castLabel);
+
+        LinearLayout castBtns = new LinearLayout(this);
+        castBtns.setOrientation(LinearLayout.HORIZONTAL);
+        mBtnCastEnable = makeActionPill("开启投屏", Color.WHITE, cAccent);
+        mBtnCastEnable.setPadding(dp(12), dp(12), dp(12), dp(12));
+        mBtnCastEnable.setOnClickListener(v -> runCastToggle(true));
+        mBtnCastDisable = makeActionPill("关闭投屏", cTextPrimary, cSurfaceAlt);
+        mBtnCastDisable.setPadding(dp(12), dp(12), dp(12), dp(12));
+        mBtnCastDisable.setOnClickListener(v -> runCastToggle(false));
+        LinearLayout.LayoutParams cLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams cLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        cLp2.leftMargin = dp(10);
+        castBtns.addView(mBtnCastEnable, cLp1);
+        castBtns.addView(mBtnCastDisable, cLp2);
+        heroCard.addView(castBtns);
+        updateCastButtonStyles();
         return heroCard;
     }
 
@@ -555,6 +582,46 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    private void runCastToggle(boolean enable) {
+        new Thread(() -> {
+            String out = runSu(DAEMON_SCRIPT + (enable ? " --cast-enable" : " --cast-disable"));
+            runOnUiThread(() -> Toast.makeText(this,
+                    out.isEmpty() ? "请先在 KernelSU 管理器授予本应用 Root 权限" : out,
+                    Toast.LENGTH_SHORT).show());
+            try {
+                Thread.sleep(enable ? 1800 : 1000);
+            } catch (InterruptedException ignored) {
+            }
+            runOnUiThread(this::refreshDisplayStatus);
+        }).start();
+    }
+
+    private void updateCastButtonStyles() {
+        if (mBtnCastEnable == null || mBtnCastDisable == null) return;
+        if ("active".equals(mCastState)) {
+            mBtnCastEnable.setText("● 正在投屏");
+            mBtnCastEnable.setTextColor(cGreen);
+            mBtnCastEnable.setBackground(roundedBox(cGreenSoft, cGreen, dp(12)));
+            mBtnCastDisable.setText("关闭投屏");
+            mBtnCastDisable.setTextColor(cTextPrimary);
+            mBtnCastDisable.setBackground(roundedBox(cSurfaceAlt, cCardBorder, dp(12)));
+        } else if ("standby".equals(mCastState)) {
+            mBtnCastEnable.setText("开启投屏");
+            mBtnCastEnable.setTextColor(Color.WHITE);
+            mBtnCastEnable.setBackground(roundedBox(cAccent, cAccent, dp(12)));
+            mBtnCastDisable.setText("● 已关闭（待机）");
+            mBtnCastDisable.setTextColor(cTextSecondary);
+            mBtnCastDisable.setBackground(roundedBox(cSurfaceAlt, cCardBorder, dp(12)));
+        } else {
+            mBtnCastEnable.setText("开启投屏（未插线）");
+            mBtnCastEnable.setTextColor(cTextSecondary);
+            mBtnCastEnable.setBackground(roundedBox(cSurfaceAlt, cCardBorder, dp(12)));
+            mBtnCastDisable.setText("关闭投屏");
+            mBtnCastDisable.setTextColor(cTextSecondary);
+            mBtnCastDisable.setBackground(roundedBox(cSurfaceAlt, cCardBorder, dp(12)));
+        }
+    }
+
     private void runScriptAction(String args) {
         new Thread(() -> {
             String out = runSu(DAEMON_SCRIPT + " " + args);
@@ -717,8 +784,18 @@ public class MainActivity extends Activity {
             String uidOut = runSu("id");
             boolean hasRoot = uidOut.contains("uid=0");
             String hwc = hasRoot ? runSu(DAEMON_SCRIPT + " --status") : "";
+            String castRaw = hasRoot ? runSu(DAEMON_SCRIPT + " --cast-status") : "";
+            String parsedCastState = extractGroup(castRaw, "CAST_STATE=([a-z]+)");
+            if (parsedCastState.isEmpty()) {
+                parsedCastState = extPresent ? "active" : "unplugged";
+            }
+            final String castState = parsedCastState;
 
             runOnUiThread(() -> {
+                mCastState = castState;
+                mExtConnectedNow = "active".equals(castState) || extPresent;
+                updateCastButtonStyles();
+
                 if (hasRoot) {
                     mBadgeRoot.setText("● Root 权限就绪");
                     mBadgeRoot.setTextColor(cGreen);
@@ -733,14 +810,18 @@ public class MainActivity extends Activity {
                 String hwFps = extractGroup(hwc, "cur:([0-9]+)");
                 String hwCfg = extractGroup(hwc, "active config index:\\s*([0-9]+)");
 
-                if (!hwFps.isEmpty() && !hwRes.isEmpty()) {
+                if ("standby".equals(castState)) {
+                    mHeroFpsView.setText("已插线 · 未开启投屏");
+                    mHeroFpsView.setTextColor(cAmber);
+                    mHeroSubView.setText("物理线已连接；点击下方「开启投屏」即可随时输出，无需重新拔插");
+                } else if (!hwFps.isEmpty() && !hwRes.isEmpty()) {
                     mHeroFpsView.setText(hwRes + "  ·  " + hwFps + " Hz");
                     mHeroFpsView.setTextColor(cGreen);
                     mHeroSubView.setText("高通 HWC 硬件实测输出（activeConfig=" + hwCfg + "）· 逻辑层 SF 缓存显示 60Hz 属正常现象");
                 } else if (!extPresent) {
                     mHeroFpsView.setText("未接入外接显示器");
                     mHeroFpsView.setTextColor(cTextSecondary);
-                    mHeroSubView.setText("插入扩展坞或 C-to-DP 线后将自动应用配置");
+                    mHeroSubView.setText("插入扩展坞或 C-to-DP 线后将自动检测");
                 } else if (!hasRoot) {
                     mHeroFpsView.setText("外接屏已接入（需 Root 读取真实帧率）");
                     mHeroFpsView.setTextColor(cAmber);
